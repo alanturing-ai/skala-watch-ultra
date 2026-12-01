@@ -9,7 +9,7 @@
 #include <Update.h>
 #include <esp_ota_ops.h>
 
-#define SKALA_FW_VERSION "0.5"
+#define SKALA_FW_VERSION "0.6"
 #define SKALA_OTA_DEFAULT_URL "https://github.com/alanturing-ai/skala-watch-ultra/releases/latest/download/firmware.bin"
 
 // ═══════════════════════════════════════════════════════════

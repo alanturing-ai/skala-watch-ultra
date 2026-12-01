@@ -9,6 +9,7 @@
 
 #include "ultra_hw.h"
 #include "ota_wifi.h"
+#include "skala_messenger.h"
 #include "sf_icons.h"
 
 // ── Apple SF Compact Rounded Fonts (Latin + Cyrillic, 4-bit AA) ──
@@ -103,8 +104,11 @@ static lv_obj_t *kb_wifi_pass   = nullptr;
 static lv_obj_t *lbl_qr_sub     = nullptr;
 
 // SKALA Messenger & OTA widgets
+static lv_obj_t *lbl_msg_status = nullptr;
+static lv_obj_t *msg_list_box   = nullptr;
 static lv_obj_t *lbl_chat_title = nullptr;
 static lv_obj_t *chat_msgs_box  = nullptr;
+static int       g_cur_chat_idx = 0;
 static lv_obj_t *lbl_ota_info   = nullptr;
 static lv_obj_t *bar_ota_prog   = nullptr;
 
@@ -452,10 +456,57 @@ static void append_chat_bubble(const char *txt, bool outgoing) {
 }
 
 static void open_chat_thread(int idx) {
-    lv_label_set_text(lbl_chat_title, kChatNames[idx % 3]);
+    if (idx < 0 || idx >= g_chat_count) idx = 0;
+    g_cur_chat_idx = idx;
+    lv_label_set_text(lbl_chat_title, g_chats[idx].name.c_str());
     lv_obj_clean(chat_msgs_box);
-    append_chat_bubble(kChatInitMsg[idx % 3], false);
+    append_chat_bubble(g_chats[idx].preview.c_str(), false);
     show_screen(scr_chat);
+}
+
+static void rebuild_messenger_list() {
+    if (!msg_list_box) return;
+    lv_obj_clean(msg_list_box);
+    if (lbl_msg_status) {
+        lv_label_set_text(lbl_msg_status, g_skala_online ? "SKALA ONLINE" : "SKALA ЧАТЫ");
+        lv_obj_set_style_text_color(lbl_msg_status,
+            lv_color_hex(g_skala_online ? 0x30D158 : 0x0A84FF), 0);
+    }
+    for (int i = 0; i < g_chat_count; i++) {
+        lv_obj_t *card = lv_btn_create(msg_list_box);
+        lv_obj_set_size(card, 370, 96);
+        lv_obj_set_style_radius(card, 24, 0);
+        lv_obj_set_style_bg_color(card, lv_color_hex(0x1C1C1E), 0);
+        lv_obj_set_style_bg_color(card, lv_color_hex(0x3A3A3C), LV_STATE_PRESSED);
+        lv_obj_set_style_shadow_width(card, 0, 0);
+        lv_obj_set_style_border_width(card, 0, 0);
+        lv_obj_set_style_pad_all(card, 14, 0);
+        lv_obj_add_event_cb(card, [](lv_event_t *e) {
+            open_chat_thread((int)(intptr_t)lv_event_get_user_data(e));
+        }, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+
+        lv_obj_t *ln = lv_label_create(card);
+        lv_label_set_text(ln, g_chats[i].name.c_str());
+        lv_obj_set_style_text_color(ln, lv_color_white(), 0);
+        lv_obj_set_style_text_font(ln, &sf_compact_22, 0);
+        lv_obj_align(ln, LV_ALIGN_TOP_LEFT, 4, 0);
+
+        lv_obj_t *lp = lv_label_create(card);
+        lv_label_set_text(lp, g_chats[i].preview.c_str());
+        lv_obj_set_style_text_color(lp, lv_color_hex(0x8E8E93), 0);
+        lv_obj_set_style_text_font(lp, &sf_compact_16, 0);
+        lv_obj_set_width(lp, 330);
+        lv_label_set_long_mode(lp, LV_LABEL_LONG_DOT);
+        lv_obj_align(lp, LV_ALIGN_BOTTOM_LEFT, 4, 0);
+    }
+}
+
+static void send_watch_reply(const char *txt) {
+    append_chat_bubble(txt, true);
+    if (g_cur_chat_idx >= 0 && g_cur_chat_idx < g_chat_count) {
+        g_chats[g_cur_chat_idx].preview = String("Вы: ") + txt;
+        skala_send_message(g_chats[g_cur_chat_idx].id, String(txt));
+    }
 }
 
 static void on_ota_progress(int pct, const char *msg) {
@@ -590,40 +641,32 @@ static void build_main_screen() {
     lv_obj_set_style_text_font(lbl_f1_imu, &sf_compact_16, 0);
     lv_obj_align(lbl_f1_imu, LV_ALIGN_BOTTOM_MID, 0, -40);
 
-    // ── TILE (0,0): SKALA MESSENGER ──
-    lv_obj_t *mt = lv_label_create(t_msg);
-    lv_label_set_text(mt, "SKALA ЧАТЫ");
-    lv_obj_set_style_text_color(mt, lv_color_hex(0x0A84FF), 0);
-    lv_obj_set_style_text_font(mt, &sf_compact_22, 0);
-    lv_obj_align(mt, LV_ALIGN_TOP_LEFT, 24, 24);
+    // ── TILE (0,0): SKALA MESSENGER (Live Sync + Cloud Status!) ──
+    lbl_msg_status = lv_label_create(t_msg);
+    lv_label_set_text(lbl_msg_status, "SKALA ЧАТЫ");
+    lv_obj_set_style_text_color(lbl_msg_status, lv_color_hex(0x0A84FF), 0);
+    lv_obj_set_style_text_font(lbl_msg_status, &sf_compact_22, 0);
+    lv_obj_align(lbl_msg_status, LV_ALIGN_TOP_LEFT, 24, 24);
 
-    for (int i = 0; i < 3; i++) {
-        lv_obj_t *card = lv_btn_create(t_msg);
-        lv_obj_set_size(card, 370, 96);
-        lv_obj_align(card, LV_ALIGN_TOP_MID, 0, 74 + i * 108);
-        lv_obj_set_style_radius(card, 24, 0);
-        lv_obj_set_style_bg_color(card, lv_color_hex(0x1C1C1E), 0);
-        lv_obj_set_style_bg_color(card, lv_color_hex(0x3A3A3C), LV_STATE_PRESSED);
-        lv_obj_set_style_shadow_width(card, 0, 0);
-        lv_obj_set_style_border_width(card, 0, 0);
-        lv_obj_set_style_pad_all(card, 14, 0);
-        lv_obj_add_event_cb(card, [](lv_event_t *e) {
-            open_chat_thread((int)(intptr_t)lv_event_get_user_data(e));
-        }, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+    lv_obj_t *syncb = make_pill(t_msg, "Синхр.", 0x1C1C1E, 108, 44, [](lv_event_t*){
+        if (lbl_msg_status) lv_label_set_text(lbl_msg_status, "Загрузка...");
+        lv_timer_handler();
+        skala_sync_chats();
+        rebuild_messenger_list();
+    }, &sf_compact_16);
+    lv_obj_align(syncb, LV_ALIGN_TOP_RIGHT, -16, 16);
 
-        lv_obj_t *ln = lv_label_create(card);
-        lv_label_set_text(ln, kChatNames[i]);
-        lv_obj_set_style_text_color(ln, lv_color_white(), 0);
-        lv_obj_set_style_text_font(ln, &sf_compact_22, 0);
-        lv_obj_align(ln, LV_ALIGN_TOP_LEFT, 4, 0);
-
-        lv_obj_t *lp = lv_label_create(card);
-        lv_label_set_text(lp, kChatInitMsg[i]);
-        lv_obj_set_style_text_color(lp, lv_color_hex(0x8E8E93), 0);
-        lv_obj_set_style_text_font(lp, &sf_compact_16, 0);
-        lv_obj_set_width(lp, 330);
-        lv_obj_align(lp, LV_ALIGN_BOTTOM_LEFT, 4, 0);
-    }
+    msg_list_box = lv_obj_create(t_msg);
+    lv_obj_set_size(msg_list_box, 392, 412);
+    lv_obj_align(msg_list_box, LV_ALIGN_BOTTOM_MID, 0, -8);
+    lv_obj_set_style_bg_opa(msg_list_box, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(msg_list_box, 0, 0);
+    lv_obj_set_style_pad_all(msg_list_box, 6, 0);
+    lv_obj_set_style_pad_row(msg_list_box, 12, 0);
+    lv_obj_set_flex_flow(msg_list_box, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(msg_list_box, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_scrollbar_mode(msg_list_box, LV_SCROLLBAR_MODE_OFF);
+    rebuild_messenger_list();
 
     lv_obj_set_tile_id(tv_main, 0, 1, LV_ANIM_OFF);
 }
@@ -1008,11 +1051,11 @@ static void build_sub_screens() {
     lv_obj_set_flex_flow(chat_msgs_box, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_scrollbar_mode(chat_msgs_box, LV_SCROLLBAR_MODE_OFF);
 
-    lv_obj_t *q1 = make_pill(scr_chat, "Ок!", 0x0A84FF, 110, 52, [](lv_event_t*){ append_chat_bubble("Ок!", true); });
+    lv_obj_t *q1 = make_pill(scr_chat, "Ок!", 0x0A84FF, 110, 52, [](lv_event_t*){ send_watch_reply("Ок!"); });
     lv_obj_align(q1, LV_ALIGN_BOTTOM_LEFT, 18, -22);
-    lv_obj_t *q2 = make_pill(scr_chat, "В пути", 0x0A84FF, 126, 52, [](lv_event_t*){ append_chat_bubble("В пути, скоро буду", true); });
+    lv_obj_t *q2 = make_pill(scr_chat, "В пути", 0x0A84FF, 126, 52, [](lv_event_t*){ send_watch_reply("В пути, скоро буду"); });
     lv_obj_align(q2, LV_ALIGN_BOTTOM_MID, -4, -22);
-    lv_obj_t *q3 = make_pill(scr_chat, "Голос", 0xFF375F, 114, 52, [](lv_event_t*){ append_chat_bubble("[Голосовое 0:03]", true); });
+    lv_obj_t *q3 = make_pill(scr_chat, "Звони", 0x30D158, 114, 52, [](lv_event_t*){ send_watch_reply("Перезвоню через 5 мин"); });
     lv_obj_align(q3, LV_ALIGN_BOTTOM_RIGHT, -18, -22);
 
     // Cloud OTA
@@ -1187,6 +1230,7 @@ void setup() {
         show_screen(scr_cc);
     };
     ota_init();
+    skala_load_messenger_cfg();
 
     build_main_screen();
     build_control_center_screen();
