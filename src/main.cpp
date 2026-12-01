@@ -10,6 +10,7 @@
 #include "ultra_hw.h"
 #include "ota_wifi.h"
 #include "skala_messenger.h"
+#include "es8311_audio.h"
 #include "sf_icons.h"
 
 // ── Apple SF Compact Rounded Fonts (Latin + Cyrillic, 4-bit AA) ──
@@ -504,6 +505,7 @@ static void rebuild_messenger_list() {
 
 static void send_watch_reply(const char *txt) {
     append_chat_bubble(txt, true);
+    audio_play_chime();
     if (g_cur_chat_idx >= 0 && g_cur_chat_idx < g_chat_count) {
         g_chats[g_cur_chat_idx].preview = String("Вы: ") + txt;
         skala_send_message(g_chats[g_cur_chat_idx].id, String(txt));
@@ -1188,6 +1190,7 @@ void setup() {
     ft3168_init();
     rtc_init_default();
     imu_init(g_imu);
+    audio_init();
 
     if (!gfx->begin(80000000)) gfx->begin(40000000);
     gfx->fillScreen(0x0000);
@@ -1243,7 +1246,8 @@ void setup() {
     build_sub_screens();
     update_ui_1hz();
     lv_scr_load(scr_main);
-    Serial.printf("[OS] SKALA WATCH ULTRA v0.3 READY (FreeHeap=%lu)\n", (unsigned long)ESP.getFreeHeap());
+    audio_play_chime();
+    Serial.printf("[OS] SKALA WATCH ULTRA v%s READY (FreeHeap=%lu)\n", SKALA_FW_VERSION, (unsigned long)ESP.getFreeHeap());
 }
 
 void loop() {

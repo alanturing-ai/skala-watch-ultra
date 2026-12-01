@@ -9,7 +9,8 @@
 #include <Update.h>
 #include <esp_ota_ops.h>
 
-#define SKALA_FW_VERSION "0.6.1"
+#define SKALA_FW_VERSION "0.7"
+#define SKALA_OTA_VERSION_URL "https://raw.githubusercontent.com/alanturing-ai/skala-watch-ultra/main/version.txt"
 #define SKALA_OTA_DEFAULT_URL "https://github.com/alanturing-ai/skala-watch-ultra/releases/latest/download/firmware.bin"
 
 // ═══════════════════════════════════════════════════════════
@@ -171,14 +172,33 @@ static bool ota_run_cloud_update() {
         if (g_ota_progress_cb) g_ota_progress_cb(0, g_ota_status.c_str());
         return false;
     }
-    if (g_ota_progress_cb) g_ota_progress_cb(5, "Подключаюсь к SKALA Cloud...");
+    if (g_ota_progress_cb) g_ota_progress_cb(5, "Проверяю новую версию...");
 
     WiFiClientSecure client;
-    client.setInsecure(); // Works with GitHub Releases HTTPS redirects!
+    client.setInsecure();
     HTTPClient http;
     http.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS);
     http.setTimeout(15000);
     http.setUserAgent("SKALA-Watch-Ultra/" SKALA_FW_VERSION);
+
+    // Smart version check: skip download if already up-to-date!
+    if (http.begin(client, SKALA_OTA_VERSION_URL)) {
+        int vc = http.GET();
+        if (vc == 200) {
+            String remote_ver = http.getString();
+            remote_ver.trim();
+            Serial.printf("[OTA] Local=%s Remote=%s\n", SKALA_FW_VERSION, remote_ver.c_str());
+            if (remote_ver == SKALA_FW_VERSION) {
+                http.end();
+                g_ota_status = "У вас последняя\nверсия v" SKALA_FW_VERSION "!";
+                if (g_ota_progress_cb) g_ota_progress_cb(100, g_ota_status.c_str());
+                return true;
+            }
+            String found = "Найдена v" + remote_ver + "! Качаю...";
+            if (g_ota_progress_cb) g_ota_progress_cb(10, found.c_str());
+        }
+        http.end();
+    }
 
     if (!http.begin(client, g_ota_url)) {
         g_ota_status = "Ошибка соединения HTTPS";
