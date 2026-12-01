@@ -111,6 +111,7 @@ static lv_obj_t *chat_msgs_box  = nullptr;
 static int       g_cur_chat_idx = 0;
 static lv_obj_t *lbl_ota_info   = nullptr;
 static lv_obj_t *bar_ota_prog   = nullptr;
+static bool      g_ota_requested = false;
 
 // ── Display Power & Hardware OLED Brightness ──
 static void set_screen_power(bool on) {
@@ -512,7 +513,7 @@ static void send_watch_reply(const char *txt) {
 static void on_ota_progress(int pct, const char *msg) {
     if (lbl_ota_info) lv_label_set_text(lbl_ota_info, msg);
     if (bar_ota_prog) lv_bar_set_value(bar_ota_prog, pct, LV_ANIM_OFF);
-    lv_timer_handler();
+    lv_refr_now(nullptr);
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -1084,7 +1085,10 @@ static void build_sub_screens() {
     lv_obj_set_style_bg_color(bar_ota_prog, lv_color_hex(0x1C1C1E), LV_PART_MAIN);
     lv_obj_set_style_bg_color(bar_ota_prog, lv_color_hex(0x30D158), LV_PART_INDICATOR);
 
-    lv_obj_t *ob1 = make_pill(scr_ota, "Обновить по воздуху", 0x30D158, 340, 58, [](lv_event_t*){ ota_run_cloud_update(); });
+    lv_obj_t *ob1 = make_pill(scr_ota, "Обновить по воздуху", 0x30D158, 340, 58, [](lv_event_t*){
+        if (lbl_ota_info) lv_label_set_text(lbl_ota_info, "Запуск обновления...");
+        g_ota_requested = true;
+    });
     lv_obj_align(ob1, LV_ALIGN_CENTER, 0, 38);
 
     lv_obj_t *ob2 = make_pill(scr_ota, "Выбрать Wi-Fi сеть", 0x0A84FF, 340, 58, [](lv_event_t*){ start_wifi_scan_screen(); });
@@ -1245,6 +1249,12 @@ void setup() {
 void loop() {
     lv_timer_handler();
     ota_handle();
+
+    if (g_ota_requested) {
+        g_ota_requested = false;
+        lv_refr_now(nullptr);
+        ota_run_cloud_update();
+    }
 
     // Poll async Wi-Fi scan completion (zero UI freeze!)
     if (g_wifi_scanning) {
