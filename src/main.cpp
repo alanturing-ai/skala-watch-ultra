@@ -56,8 +56,24 @@ static lv_obj_t *scr_wifi_pass  = nullptr; // On-watch Password Keyboard
 static lv_obj_t *scr_wifi_qr    = nullptr; // QR Phone-Connect Captive Portal!
 static lv_obj_t *scr_power      = nullptr; // Power Menu (Hold PWR)
 static lv_obj_t *scr_chat       = nullptr; // SKALA Messenger Thread
+static lv_obj_t *scr_voice      = nullptr; // ES7210 Mic Voice Recorder!
 static lv_obj_t *scr_ota        = nullptr; // Cloud OTA
 static lv_obj_t *scr_flashlight = nullptr;
+
+// Always-On Display (AOD) state
+static bool      g_aod_active       = false;
+static uint32_t  g_last_touch_ms    = 0;
+static bool      g_voice_rec_req    = false;
+static bool      g_voice_play_req   = false;
+
+// Face 2: Analog California
+static lv_obj_t *line_h = nullptr, *line_m = nullptr, *line_s = nullptr;
+static lv_point_t pts_h[2], pts_m[2], pts_s[2];
+static lv_obj_t *lbl_f2_date = nullptr;
+
+// Voice Screen widgets
+static lv_obj_t *lbl_voice_st  = nullptr;
+static lv_obj_t *bar_voice_lvl = nullptr;
 
 // Face 0: Apple Watch Ultra Flux
 static lv_obj_t *lbl_f0_h       = nullptr;
@@ -117,12 +133,33 @@ static bool      g_ota_requested = false;
 // ── Display Power & Hardware OLED Brightness ──
 static void set_screen_power(bool on) {
     g_screen_on = on;
+    g_aod_active = false;
     if (on) {
+        g_last_touch_ms = millis();
         gfx->displayOn();
         gfx->setBrightness(g_oled_bright);
+        if (bar_f0_sec) lv_obj_clear_flag(bar_f0_sec, LV_OBJ_FLAG_HIDDEN);
     } else {
         gfx->setBrightness(0);
         gfx->displayOff();
+    }
+}
+
+static void enter_aod_mode() {
+    if (!g_screen_on || g_aod_active) return;
+    g_aod_active = true;
+    gfx->setBrightness(22); // Ultra low-power AMOLED AOD!
+    if (bar_f0_sec) lv_obj_add_flag(bar_f0_sec, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void wake_from_aod() {
+    g_last_touch_ms = millis();
+    if (!g_screen_on) {
+        set_screen_power(true);
+    } else if (g_aod_active) {
+        g_aod_active = false;
+        gfx->setBrightness(g_oled_bright);
+        if (bar_f0_sec) lv_obj_clear_flag(bar_f0_sec, LV_OBJ_FLAG_HIDDEN);
     }
 }
 
@@ -158,7 +195,7 @@ static void touch_read_cb(lv_indev_drv_t *drv, lv_indev_data_t *data) {
             s_pressed = true;
             s_x = tx;
             s_y = ty;
-            if (!g_screen_on) set_screen_power(true);
+            wake_from_aod();
         } else {
             s_pressed = false;
         }
@@ -534,7 +571,8 @@ static void build_main_screen() {
 
     lv_obj_t *t_msg = lv_tileview_add_tile(tv_main, 0, 0, LV_DIR_BOTTOM);
     lv_obj_t *t_f0  = lv_tileview_add_tile(tv_main, 0, 1, (lv_dir_t)(LV_DIR_TOP | LV_DIR_RIGHT));
-    lv_obj_t *t_f1  = lv_tileview_add_tile(tv_main, 1, 1, LV_DIR_LEFT);
+    lv_obj_t *t_f1  = lv_tileview_add_tile(tv_main, 1, 1, (lv_dir_t)(LV_DIR_LEFT | LV_DIR_RIGHT));
+    lv_obj_t *t_f2  = lv_tileview_add_tile(tv_main, 2, 1, LV_DIR_LEFT);
 
     // ── FACE 0: Authentic watchOS 11 Flux + Circular SF Complications ──
     lbl_f0_date = lv_label_create(t_f0);
@@ -643,6 +681,54 @@ static void build_main_screen() {
     lv_obj_set_style_text_color(lbl_f1_imu, lv_color_hex(0x8E8E93), 0);
     lv_obj_set_style_text_font(lbl_f1_imu, &sf_compact_16, 0);
     lv_obj_align(lbl_f1_imu, LV_ALIGN_BOTTOM_MID, 0, -40);
+
+    // ── FACE 2: watchOS California / Night Analog (Pure AMOLED!) ──
+    const int cx = LCD_W / 2, cy = LCD_H / 2;
+    auto mk_num = [&](const char *txt, lv_align_t al, int dx, int dy) {
+        lv_obj_t *l = lv_label_create(t_f2);
+        lv_label_set_text(l, txt);
+        lv_obj_set_style_text_color(l, lv_color_white(), 0);
+        lv_obj_set_style_text_font(l, &sf_compact_30, 0);
+        lv_obj_align(l, al, dx, dy);
+    };
+    mk_num("12", LV_ALIGN_TOP_MID,    0,  46);
+    mk_num("6",  LV_ALIGN_BOTTOM_MID, 0, -46);
+    mk_num("9",  LV_ALIGN_LEFT_MID,  24,   0);
+    mk_num("3",  LV_ALIGN_RIGHT_MID,-24,   0);
+
+    lv_obj_t *b2 = lv_label_create(t_f2);
+    lv_label_set_text(b2, "SKALA ULTRA");
+    lv_obj_set_style_text_color(b2, lv_color_hex(0x636366), 0);
+    lv_obj_set_style_text_font(b2, &sf_compact_16, 0);
+    lv_obj_align(b2, LV_ALIGN_CENTER, 0, -76);
+
+    lbl_f2_date = lv_label_create(t_f2);
+    lv_label_set_text(lbl_f2_date, "1 ДЕК");
+    lv_obj_set_style_text_color(lbl_f2_date, lv_color_hex(0xFF9F0A), 0);
+    lv_obj_set_style_text_font(lbl_f2_date, &sf_compact_22, 0);
+    lv_obj_align(lbl_f2_date, LV_ALIGN_CENTER, 0, 76);
+
+    line_h = lv_line_create(t_f2);
+    lv_obj_set_style_line_width(line_h, 10, 0);
+    lv_obj_set_style_line_color(line_h, lv_color_white(), 0);
+    lv_obj_set_style_line_rounded(line_h, true, 0);
+
+    line_m = lv_line_create(t_f2);
+    lv_obj_set_style_line_width(line_m, 6, 0);
+    lv_obj_set_style_line_color(line_m, lv_color_hex(0xE5E5EA), 0);
+    lv_obj_set_style_line_rounded(line_m, true, 0);
+
+    line_s = lv_line_create(t_f2);
+    lv_obj_set_style_line_width(line_s, 3, 0);
+    lv_obj_set_style_line_color(line_s, lv_color_hex(0xFF9F0A), 0);
+    lv_obj_set_style_line_rounded(line_s, true, 0);
+
+    lv_obj_t *cap = lv_obj_create(t_f2);
+    lv_obj_set_size(cap, 16, 16);
+    lv_obj_set_style_radius(cap, 8, 0);
+    lv_obj_set_style_bg_color(cap, lv_color_hex(0xFF9F0A), 0);
+    lv_obj_set_style_border_width(cap, 0, 0);
+    lv_obj_set_pos(cap, cx - 8, cy - 8);
 
     // ── TILE (0,0): SKALA MESSENGER (Live Sync + Cloud Status!) ──
     lbl_msg_status = lv_label_create(t_msg);
@@ -1058,8 +1144,64 @@ static void build_sub_screens() {
     lv_obj_align(q1, LV_ALIGN_BOTTOM_LEFT, 18, -22);
     lv_obj_t *q2 = make_pill(scr_chat, "В пути", 0x0A84FF, 126, 52, [](lv_event_t*){ send_watch_reply("В пути, скоро буду"); });
     lv_obj_align(q2, LV_ALIGN_BOTTOM_MID, -4, -22);
-    lv_obj_t *q3 = make_pill(scr_chat, "Звони", 0x30D158, 114, 52, [](lv_event_t*){ send_watch_reply("Перезвоню через 5 мин"); });
+    lv_obj_t *q3 = make_pill(scr_chat, "Голос", 0xFF375F, 114, 52, [](lv_event_t*){
+        if (lbl_voice_st) lv_label_set_text(lbl_voice_st, g_mic_ok ? "Нажми «Записать» (1.5с)" : "Микрофон не найден");
+        if (bar_voice_lvl) lv_bar_set_value(bar_voice_lvl, 0, LV_ANIM_OFF);
+        show_screen(scr_voice);
+    });
     lv_obj_align(q3, LV_ALIGN_BOTTOM_RIGHT, -18, -22);
+
+    // Voice Recorder & Playback Screen (ES7210 Mic -> ES8311 Speaker!)
+    scr_voice = lv_obj_create(nullptr);
+    lv_obj_set_style_bg_color(scr_voice, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(scr_voice, LV_OPA_COVER, 0);
+
+    lv_obj_t *vt = lv_label_create(scr_voice);
+    lv_label_set_text(vt, "ГОЛОС SKALA");
+    lv_obj_set_style_text_color(vt, lv_color_hex(0xFF375F), 0);
+    lv_obj_set_style_text_font(vt, &sf_compact_30, 0);
+    lv_obj_align(vt, LV_ALIGN_TOP_MID, 0, 28);
+
+    lbl_voice_st = lv_label_create(scr_voice);
+    lv_label_set_text(lbl_voice_st, "Нажми «Записать» (1.5с)");
+    lv_obj_set_style_text_align(lbl_voice_st, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_color(lbl_voice_st, lv_color_hex(0xE5E5EA), 0);
+    lv_obj_set_style_text_font(lbl_voice_st, &sf_compact_22, 0);
+    lv_obj_align(lbl_voice_st, LV_ALIGN_TOP_MID, 0, 86);
+
+    bar_voice_lvl = lv_bar_create(scr_voice);
+    lv_obj_set_size(bar_voice_lvl, 340, 18);
+    lv_obj_align(bar_voice_lvl, LV_ALIGN_CENTER, 0, -56);
+    lv_bar_set_range(bar_voice_lvl, 0, 100);
+    lv_obj_set_style_radius(bar_voice_lvl, 9, LV_PART_MAIN);
+    lv_obj_set_style_radius(bar_voice_lvl, 9, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(bar_voice_lvl, lv_color_hex(0x1C1C1E), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(bar_voice_lvl, lv_color_hex(0xFF375F), LV_PART_INDICATOR);
+
+    lv_obj_t *vb1 = make_pill(scr_voice, "Записать (1.5с)", 0xFF375F, 340, 62, [](lv_event_t*){
+        lv_label_set_text(lbl_voice_st, "Говори в часы...");
+        g_voice_rec_req = true;
+    });
+    lv_obj_align(vb1, LV_ALIGN_CENTER, 0, 8);
+
+    lv_obj_t *vb2 = make_pill(scr_voice, "Слушать", 0x0A84FF, 164, 58, [](lv_event_t*){
+        lv_label_set_text(lbl_voice_st, "Воспроизведение...");
+        g_voice_play_req = true;
+    });
+    lv_obj_align(vb2, LV_ALIGN_CENTER, -88, 84);
+
+    lv_obj_t *vb3 = make_pill(scr_voice, "В чат", 0x30D158, 164, 58, [](lv_event_t*){
+        audio_free_clip();
+        show_screen(scr_chat);
+        send_watch_reply("[Голосовое 1.5с]");
+    });
+    lv_obj_align(vb3, LV_ALIGN_CENTER, 88, 84);
+
+    lv_obj_t *vb4 = make_pill(scr_voice, "Назад", 0x2C2C2E, 180, 50, [](lv_event_t*){
+        audio_free_clip();
+        show_screen(scr_chat);
+    });
+    lv_obj_align(vb4, LV_ALIGN_BOTTOM_MID, 0, -24);
 
     // Cloud OTA
     scr_ota = lv_obj_create(nullptr);
@@ -1167,6 +1309,24 @@ static void update_ui_1hz() {
     lv_label_set_text(lbl_f1_steps, buf);
     lv_bar_set_value(bar_f1_steps, min<int>(100, (int)(g_imu.steps * 100 / 6000)), LV_ANIM_OFF);
 
+    // Update Face 2 Analog Hands
+    if (line_h && line_m && line_s) {
+        const int cx = LCD_W / 2, cy = LCD_H / 2;
+        auto set_hand = [&](lv_obj_t *ln, lv_point_t p[2], float deg, float len, float tail) {
+            float rad = (deg - 90.0f) * 3.14159265f / 180.0f;
+            p[0] = {(lv_coord_t)(cx - cosf(rad) * tail), (lv_coord_t)(cy - sinf(rad) * tail)};
+            p[1] = {(lv_coord_t)(cx + cosf(rad) * len),  (lv_coord_t)(cy + sinf(rad) * len)};
+            lv_line_set_points(ln, p, 2);
+        };
+        set_hand(line_h, pts_h, ((g_time.hour % 12) + g_time.minute / 60.0f) * 30.0f, 92, 16);
+        set_hand(line_m, pts_m, (g_time.minute + g_time.second / 60.0f) * 6.0f, 134, 20);
+        set_hand(line_s, pts_s, g_time.second * 6.0f, 152, 26);
+        if (lbl_f2_date) {
+            snprintf(buf, sizeof(buf), "%u %s", g_time.day, months[mo]);
+            lv_label_set_text(lbl_f2_date, buf);
+        }
+    }
+
     if (lbl_f0_wifi) {
         if (WiFi.status() == WL_CONNECTED) {
             lv_label_set_text(lbl_f0_wifi, "Wi-Fi");
@@ -1246,6 +1406,7 @@ void setup() {
     build_sub_screens();
     update_ui_1hz();
     lv_scr_load(scr_main);
+    g_last_touch_ms = millis();
     audio_play_chime();
     Serial.printf("[OS] SKALA WATCH ULTRA v%s READY (FreeHeap=%lu)\n", SKALA_FW_VERSION, (unsigned long)ESP.getFreeHeap());
 }
@@ -1258,6 +1419,28 @@ void loop() {
         g_ota_requested = false;
         lv_refr_now(nullptr);
         ota_run_cloud_update();
+    }
+
+    if (g_voice_rec_req) {
+        g_voice_rec_req = false;
+        lv_refr_now(nullptr);
+        bool ok = audio_record_clip([](int pct) {
+            if (bar_voice_lvl) lv_bar_set_value(bar_voice_lvl, pct, LV_ANIM_OFF);
+            lv_refr_now(nullptr);
+        });
+        if (lbl_voice_st) lv_label_set_text(lbl_voice_st, ok ? "Записано! Жми «Слушать»" : "Ошибка микрофона");
+    }
+
+    if (g_voice_play_req) {
+        g_voice_play_req = false;
+        lv_refr_now(nullptr);
+        audio_play_clip();
+        if (lbl_voice_st) lv_label_set_text(lbl_voice_st, "Готово! Можно «В чат»");
+    }
+
+    // Auto Always-On Display (AOD) after 20s idle on main screen
+    if (g_screen_on && !g_aod_active && lv_scr_act() == scr_main && (millis() - g_last_touch_ms > 20000)) {
+        enter_aod_mode();
     }
 
     // Poll async Wi-Fi scan completion (zero UI freeze!)
@@ -1277,15 +1460,15 @@ void loop() {
     // IMU 20Hz + Side PWR Button (1x = Control Center, Hold = Power Menu)
     if (now - last_imu_ms >= 50) {
         last_imu_ms = now;
-        if (imu_poll(g_imu)) set_screen_power(true);
+        if (imu_poll(g_imu)) wake_from_aod();
 
         PwrKeyEvent pk = axp2101_poll_pwr_key();
         if (pk == PWR_SHORT) {
-            if (!g_screen_on) set_screen_power(true);
-            else if (lv_scr_act() == scr_power || lv_scr_act() == scr_wifi || lv_scr_act() == scr_wifi_pass) go_home();
+            if (!g_screen_on || g_aod_active) wake_from_aod();
+            else if (lv_scr_act() == scr_power || lv_scr_act() == scr_wifi || lv_scr_act() == scr_wifi_pass || lv_scr_act() == scr_voice) go_home();
             else toggle_control_center();
         } else if (pk == PWR_LONG) {
-            if (!g_screen_on) set_screen_power(true);
+            wake_from_aod();
             show_screen(scr_power);
         }
 

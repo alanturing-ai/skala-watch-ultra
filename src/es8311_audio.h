@@ -5,8 +5,9 @@
 #include <math.h>
 
 // ═══════════════════════════════════════════════════════════
-// Waveshare ESP32-C6-Touch-AMOLED-2.06 — ES8311 Audio + PA
-// MCLK=19, BCLK=20, DIN=21, LRCK=22, DOUT=23, PA_CTRL=6
+// Waveshare ESP32-C6-Touch-AMOLED-2.06
+// ES8311 DAC (0x18) + ES7210 Dual Mic ADC (0x40) + PA_CTRL=6
+// MCLK=19, BCLK=20, DIN=21, LRCK=22, DOUT=23
 // ═══════════════════════════════════════════════════════════
 static constexpr int     PIN_I2S_MCLK = 19;
 static constexpr int     PIN_I2S_BCLK = 20;
@@ -15,94 +16,134 @@ static constexpr int     PIN_I2S_LRCK = 22;
 static constexpr int     PIN_I2S_DOUT = 23;
 static constexpr int     PIN_PA_CTRL  = 6;
 static constexpr uint8_t ADDR_ES8311  = 0x18;
+static constexpr uint8_t ADDR_ES7210  = 0x40;
 
 static i2s_chan_handle_t g_i2s_tx = nullptr;
+static i2s_chan_handle_t g_i2s_rx = nullptr;
 static bool              g_audio_ok = false;
+static bool              g_mic_ok   = false;
 static bool              g_sound_enabled = true;
 
-static inline bool es8311_wr(uint8_t reg, uint8_t val) {
-    Wire.beginTransmission(ADDR_ES8311);
+// 2.0 sec @ 16kHz mono 16-bit = 64 KB (allocated on demand only!)
+static constexpr int     VOICE_SR      = 16000;
+static constexpr int     VOICE_SAMPLES = 24000; // 1.5s crisp voice clip = 48 KB
+static int16_t          *g_voice_buf   = nullptr;
+static int               g_voice_len   = 0;
+
+static inline bool codec_wr(uint8_t addr, uint8_t reg, uint8_t val) {
+    Wire.beginTransmission(addr);
     Wire.write(reg);
     Wire.write(val);
     return Wire.endTransmission() == 0;
 }
 
+static inline bool es7210_init() {
+    Wire.beginTransmission(ADDR_ES7210);
+    if (Wire.endTransmission() != 0) {
+        Serial.println("[HW] ES7210 not found");
+        return false;
+    }
+    codec_wr(ADDR_ES7210, 0x00, 0xFF); // Software reset
+    delay(10);
+    codec_wr(ADDR_ES7210, 0x00, 0x32); // Power on
+    codec_wr(ADDR_ES7210, 0x09, 0x30); // Time control
+    codec_wr(ADDR_ES7210, 0x0A, 0x30);
+    codec_wr(ADDR_ES7210, 0x23, 0x2A); // HPF
+    codec_wr(ADDR_ES7210, 0x22, 0x0A);
+    codec_wr(ADDR_ES7210, 0x21, 0x2A);
+    codec_wr(ADDR_ES7210, 0x20, 0x0A);
+    codec_wr(ADDR_ES7210, 0x08, 0x00); // Slave mode
+    codec_wr(ADDR_ES7210, 0x11, 0x60); // I2S 16-bit
+    codec_wr(ADDR_ES7210, 0x40, 0x42); // Analog power
+    codec_wr(ADDR_ES7210, 0x41, 0x70); // MIC12 bias
+    codec_wr(ADDR_ES7210, 0x42, 0x70); // MIC34 bias
+    codec_wr(ADDR_ES7210, 0x43, 0x1B); // MIC1 gain +30dB
+    codec_wr(ADDR_ES7210, 0x44, 0x1B); // MIC2 gain +30dB
+    codec_wr(ADDR_ES7210, 0x47, 0x08); // Enable MIC1+MIC2
+    codec_wr(ADDR_ES7210, 0x48, 0x08);
+    codec_wr(ADDR_ES7210, 0x4B, 0x00); // Power on ADC12
+    codec_wr(ADDR_ES7210, 0x4C, 0x00);
+    codec_wr(ADDR_ES7210, 0x00, 0x71); // Start CSM
+    codec_wr(ADDR_ES7210, 0x00, 0x41);
+    g_mic_ok = true;
+    Serial.println("[HW] ES7210 Dual Mic ADC OK");
+    return true;
+}
+
 static inline bool audio_init() {
     pinMode(PIN_PA_CTRL, OUTPUT);
-    digitalWrite(PIN_PA_CTRL, LOW); // Amp OFF while idle (saves battery!)
+    digitalWrite(PIN_PA_CTRL, LOW);
 
-    // Check ES8311 presence on I2C
     Wire.beginTransmission(ADDR_ES8311);
     if (Wire.endTransmission() != 0) {
         Serial.println("[HW] ES8311 not found");
         return false;
     }
 
-    // Configure ESP-IDF 5.x I2S standard TX @ 16kHz 16-bit stereo
+    // Full-duplex I2S_NUM_0 (TX -> ES8311 speaker, RX <- ES7210 mics)
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
-    if (i2s_new_channel(&chan_cfg, &g_i2s_tx, nullptr) != ESP_OK) return false;
+    if (i2s_new_channel(&chan_cfg, &g_i2s_tx, &g_i2s_rx) != ESP_OK) return false;
 
     i2s_std_config_t std_cfg = {
-        .clk_cfg  = I2S_STD_CLK_DEFAULT_CONFIG(16000),
+        .clk_cfg  = I2S_STD_CLK_DEFAULT_CONFIG(VOICE_SR),
         .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
         .gpio_cfg = {
             .mclk = (gpio_num_t)PIN_I2S_MCLK,
             .bclk = (gpio_num_t)PIN_I2S_BCLK,
             .ws   = (gpio_num_t)PIN_I2S_LRCK,
             .dout = (gpio_num_t)PIN_I2S_DOUT,
-            .din  = I2S_GPIO_UNUSED,
+            .din  = (gpio_num_t)PIN_I2S_DIN,
             .invert_flags = {false, false, false},
         },
     };
     if (i2s_channel_init_std_mode(g_i2s_tx, &std_cfg) != ESP_OK) return false;
+    if (i2s_channel_init_std_mode(g_i2s_rx, &std_cfg) != ESP_OK) return false;
     if (i2s_channel_enable(g_i2s_tx) != ESP_OK) return false;
+    if (i2s_channel_enable(g_i2s_rx) != ESP_OK) return false;
 
-    // Minimal clean ES8311 DAC init (16kHz slave, MCLK = 256*Fs = 4.096MHz)
-    es8311_wr(0x00, 0x1F); // Reset
+    // ES8311 DAC init (16kHz slave)
+    codec_wr(ADDR_ES8311, 0x00, 0x1F);
     delay(10);
-    es8311_wr(0x00, 0x80); // Power ON, slave mode
-    es8311_wr(0x01, 0x3F); // Enable MCLK, BCLK, DAC clocks
-    es8311_wr(0x02, 0x00); // MCLK div = 1
-    es8311_wr(0x03, 0x10); // FS mode
-    es8311_wr(0x04, 0x10); // DAC OSR
-    es8311_wr(0x05, 0x00);
-    es8311_wr(0x06, 0x03);
-    es8311_wr(0x07, 0x00);
-    es8311_wr(0x08, 0xFF);
-    es8311_wr(0x09, 0x0C); // I2S 16-bit Philips
-    es8311_wr(0x0A, 0x0C);
-    es8311_wr(0x0D, 0x01); // Power up analog
-    es8311_wr(0x0E, 0x02);
-    es8311_wr(0x12, 0x00); // Enable DAC
-    es8311_wr(0x13, 0x10); // Enable HP/SPK driver
-    es8311_wr(0x31, 0x00); // Unmute DAC
-    es8311_wr(0x32, 0xBF); // DAC volume (~75%, crisp & clear)
-    es8311_wr(0x37, 0x08);
+    codec_wr(ADDR_ES8311, 0x00, 0x80);
+    codec_wr(ADDR_ES8311, 0x01, 0x3F);
+    codec_wr(ADDR_ES8311, 0x02, 0x00);
+    codec_wr(ADDR_ES8311, 0x03, 0x10);
+    codec_wr(ADDR_ES8311, 0x04, 0x10);
+    codec_wr(ADDR_ES8311, 0x05, 0x00);
+    codec_wr(ADDR_ES8311, 0x06, 0x03);
+    codec_wr(ADDR_ES8311, 0x07, 0x00);
+    codec_wr(ADDR_ES8311, 0x08, 0xFF);
+    codec_wr(ADDR_ES8311, 0x09, 0x0C);
+    codec_wr(ADDR_ES8311, 0x0A, 0x0C);
+    codec_wr(ADDR_ES8311, 0x0D, 0x01);
+    codec_wr(ADDR_ES8311, 0x0E, 0x02);
+    codec_wr(ADDR_ES8311, 0x12, 0x00);
+    codec_wr(ADDR_ES8311, 0x13, 0x10);
+    codec_wr(ADDR_ES8311, 0x31, 0x00);
+    codec_wr(ADDR_ES8311, 0x32, 0xBF);
+    codec_wr(ADDR_ES8311, 0x37, 0x08);
 
     g_audio_ok = true;
     Serial.println("[HW] ES8311 Audio Codec + Speaker OK");
+    es7210_init();
     return true;
 }
 
-// Play smooth sine-envelope tone (zero clicks/pops)
 static inline void audio_play_tone(float freq_hz, int duration_ms, float vol = 0.35f) {
     if (!g_audio_ok || !g_sound_enabled || !g_i2s_tx) return;
     digitalWrite(PIN_PA_CTRL, HIGH);
     delay(8);
 
-    const int sr = 16000;
-    const int total = (sr * duration_ms) / 1000;
-    int16_t buf[256]; // 128 stereo frames
+    const int total = (VOICE_SR * duration_ms) / 1000;
+    int16_t buf[256];
     int done = 0;
 
     while (done < total) {
         int chunk = min(128, total - done);
         for (int i = 0; i < chunk; i++) {
             int n = done + i;
-            float t = (float)n / (float)sr;
-            float env = 1.0f;
-            if (n < 120) env = (float)n / 120.0f; // smooth attack
-            else env = expf(-4.5f * ((float)n / (float)total)); // Apple Watch bell decay
+            float t = (float)n / (float)VOICE_SR;
+            float env = (n < 120) ? ((float)n / 120.0f) : expf(-4.5f * ((float)n / (float)total));
             int16_t s = (int16_t)(sinf(6.2831853f * freq_hz * t) * 28000.0f * vol * env);
             buf[i * 2]     = s;
             buf[i * 2 + 1] = s;
@@ -112,22 +153,78 @@ static inline void audio_play_tone(float freq_hz, int duration_ms, float vol = 0
         done += chunk;
     }
 
-    // Flush short silence before disabling PA to prevent pop
     memset(buf, 0, sizeof(buf));
     size_t w = 0;
     i2s_channel_write(g_i2s_tx, buf, sizeof(buf), &w, pdMS_TO_TICKS(30));
     digitalWrite(PIN_PA_CTRL, LOW);
 }
 
-// Signature SKALA Watch two-tone Apple Watch chime
 static inline void audio_play_chime() {
     if (!g_audio_ok || !g_sound_enabled) return;
-    audio_play_tone(987.77f, 85, 0.32f);  // B5
-    audio_play_tone(1318.51f, 150, 0.35f); // E6
+    audio_play_tone(987.77f, 85, 0.32f);
+    audio_play_tone(1318.51f, 150, 0.35f);
 }
 
-// Subtle UI tap tick
-static inline void audio_play_tick() {
-    if (!g_audio_ok || !g_sound_enabled) return;
-    audio_play_tone(1500.0f, 18, 0.18f);
+// Record 1.5s voice clip from ES7210 mic into RAM buffer
+static inline bool audio_record_clip(void (*progress_cb)(int pct)) {
+    if (!g_mic_ok || !g_i2s_rx) return false;
+    if (!g_voice_buf) {
+        g_voice_buf = (int16_t *)malloc(VOICE_SAMPLES * sizeof(int16_t));
+    }
+    if (!g_voice_buf) return false;
+
+    g_voice_len = 0;
+    int16_t stereo[256]; // 128 stereo frames
+    while (g_voice_len < VOICE_SAMPLES) {
+        size_t got = 0;
+        if (i2s_channel_read(g_i2s_rx, stereo, sizeof(stereo), &got, pdMS_TO_TICKS(50)) == ESP_OK && got > 0) {
+            int frames = got / 4;
+            for (int i = 0; i < frames && g_voice_len < VOICE_SAMPLES; i++) {
+                // Take left mic channel (MIC1) with mild boost
+                int32_t s = (int32_t)stereo[i * 2] * 2;
+                if (s > 32767) s = 32767;
+                if (s < -32768) s = -32768;
+                g_voice_buf[g_voice_len++] = (int16_t)s;
+            }
+            if (progress_cb && (g_voice_len % 2048 < 128)) {
+                progress_cb(g_voice_len * 100 / VOICE_SAMPLES);
+            }
+        }
+    }
+    if (progress_cb) progress_cb(100);
+    return g_voice_len > 0;
+}
+
+// Play back recorded voice clip through ES8311 speaker
+static inline void audio_play_clip() {
+    if (!g_audio_ok || !g_i2s_tx || !g_voice_buf || g_voice_len <= 0) return;
+    digitalWrite(PIN_PA_CTRL, HIGH);
+    delay(10);
+
+    int16_t stereo[256];
+    int pos = 0;
+    while (pos < g_voice_len) {
+        int chunk = min(128, g_voice_len - pos);
+        for (int i = 0; i < chunk; i++) {
+            int16_t s = g_voice_buf[pos + i];
+            stereo[i * 2]     = s;
+            stereo[i * 2 + 1] = s;
+        }
+        size_t w = 0;
+        i2s_channel_write(g_i2s_tx, stereo, chunk * 4, &w, pdMS_TO_TICKS(50));
+        pos += chunk;
+    }
+
+    memset(stereo, 0, sizeof(stereo));
+    size_t w = 0;
+    i2s_channel_write(g_i2s_tx, stereo, sizeof(stereo), &w, pdMS_TO_TICKS(30));
+    digitalWrite(PIN_PA_CTRL, LOW);
+}
+
+static inline void audio_free_clip() {
+    if (g_voice_buf) {
+        free(g_voice_buf);
+        g_voice_buf = nullptr;
+        g_voice_len = 0;
+    }
 }
