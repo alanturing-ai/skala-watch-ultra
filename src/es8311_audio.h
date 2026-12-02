@@ -48,30 +48,32 @@ static inline bool es7210_init() {
     codec_wr(ADDR_ES7210, 0x00, 0xFF); // Software reset
     delay(10);
     codec_wr(ADDR_ES7210, 0x00, 0x32); // Power on
-    codec_wr(ADDR_ES7210, 0x09, 0x30); // Time control
-    codec_wr(ADDR_ES7210, 0x0A, 0x30);
-    codec_wr(ADDR_ES7210, 0x23, 0x2A); // HPF
+    codec_wr(ADDR_ES7210, 0x01, 0x3F); // Clocks off during config
+    codec_wr(ADDR_ES7210, 0x09, 0x30); // Time control 0
+    codec_wr(ADDR_ES7210, 0x0A, 0x30); // Time control 1
+    codec_wr(ADDR_ES7210, 0x23, 0x2A); // HPF ADC12
     codec_wr(ADDR_ES7210, 0x22, 0x0A);
-    codec_wr(ADDR_ES7210, 0x21, 0x2A);
+    codec_wr(ADDR_ES7210, 0x21, 0x2A); // HPF ADC34
     codec_wr(ADDR_ES7210, 0x20, 0x0A);
     codec_wr(ADDR_ES7210, 0x08, 0x00); // Slave mode
     codec_wr(ADDR_ES7210, 0x11, 0x60); // I2S 16-bit
     codec_wr(ADDR_ES7210, 0x12, 0x00); // Standard 2-ch stereo I2S (not TDM)
-    codec_wr(ADDR_ES7210, 0x01, 0x00); // All ADC/digital clocks ON
-    codec_wr(ADDR_ES7210, 0x02, 0xC1); // MCLK=256*Fs (4.096MHz @ 16kHz), ADC_DIV=1, DLL ON
-    codec_wr(ADDR_ES7210, 0x04, 0x01); // LRCK_DIV = 256 (0x0100)
-    codec_wr(ADDR_ES7210, 0x05, 0x00);
-    codec_wr(ADDR_ES7210, 0x06, 0x00); // Power up all blocks
-    codec_wr(ADDR_ES7210, 0x07, 0x20); // OSR = 32
-    codec_wr(ADDR_ES7210, 0x40, 0x42); // Analog power
-    codec_wr(ADDR_ES7210, 0x41, 0x70); // MIC12 bias
-    codec_wr(ADDR_ES7210, 0x42, 0x70); // MIC34 bias
+    codec_wr(ADDR_ES7210, 0x40, 0xC3); // Official esp-bsp: Analog power + VMID
+    codec_wr(ADDR_ES7210, 0x41, 0x70); // MIC12 bias 2.87V
+    codec_wr(ADDR_ES7210, 0x42, 0x70); // MIC34 bias 2.87V
     codec_wr(ADDR_ES7210, 0x43, 0x1B); // MIC1 gain +30dB
     codec_wr(ADDR_ES7210, 0x44, 0x1B); // MIC2 gain +30dB
-    codec_wr(ADDR_ES7210, 0x47, 0x08); // Enable MIC1+MIC2
-    codec_wr(ADDR_ES7210, 0x48, 0x08);
-    codec_wr(ADDR_ES7210, 0x4B, 0x00); // Power on ADC12
-    codec_wr(ADDR_ES7210, 0x4C, 0x00);
+    codec_wr(ADDR_ES7210, 0x47, 0x08); // Power on MIC1
+    codec_wr(ADDR_ES7210, 0x48, 0x08); // Power on MIC2
+    codec_wr(ADDR_ES7210, 0x07, 0x20); // OSR = 32
+    codec_wr(ADDR_ES7210, 0x02, 0xC1); // MCLK=256*Fs (4.096MHz @ 16kHz), ADC_DIV=1, doubler=1, DLL=1
+    codec_wr(ADDR_ES7210, 0x03, 0x00); // Master clock src = MCLK
+    codec_wr(ADDR_ES7210, 0x04, 0x01); // LRCK_DIV = 256 (0x0100)
+    codec_wr(ADDR_ES7210, 0x05, 0x00);
+    codec_wr(ADDR_ES7210, 0x06, 0x04); // Official esp-bsp: Power down DLL reg06=0x04
+    codec_wr(ADDR_ES7210, 0x4B, 0x00); // Power on ADC12 + PGA12
+    codec_wr(ADDR_ES7210, 0x4C, 0x0F); // Power off unused ADC34
+    codec_wr(ADDR_ES7210, 0x01, 0x00); // Enable all ADC/digital clocks
     codec_wr(ADDR_ES7210, 0x00, 0x71); // Start CSM
     codec_wr(ADDR_ES7210, 0x00, 0x41);
     g_mic_ok = true;

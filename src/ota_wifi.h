@@ -10,7 +10,7 @@
 #include <LittleFS.h>
 #include <esp_ota_ops.h>
 
-#define SKALA_FW_VERSION "1.3"
+#define SKALA_FW_VERSION "1.4"
 #define SKALA_OTA_VERSION_URL "https://raw.githubusercontent.com/alanturing-ai/skala-watch-ultra/main/version.txt"
 #define SKALA_OTA_DEFAULT_URL "https://github.com/alanturing-ai/skala-watch-ultra/releases/latest/download/firmware.bin"
 
