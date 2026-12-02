@@ -56,6 +56,13 @@ static inline bool es7210_init() {
     codec_wr(ADDR_ES7210, 0x20, 0x0A);
     codec_wr(ADDR_ES7210, 0x08, 0x00); // Slave mode
     codec_wr(ADDR_ES7210, 0x11, 0x60); // I2S 16-bit
+    codec_wr(ADDR_ES7210, 0x12, 0x00); // Standard 2-ch stereo I2S (not TDM)
+    codec_wr(ADDR_ES7210, 0x01, 0x00); // All ADC/digital clocks ON
+    codec_wr(ADDR_ES7210, 0x02, 0xC1); // MCLK=256*Fs (4.096MHz @ 16kHz), ADC_DIV=1, DLL ON
+    codec_wr(ADDR_ES7210, 0x04, 0x01); // LRCK_DIV = 256 (0x0100)
+    codec_wr(ADDR_ES7210, 0x05, 0x00);
+    codec_wr(ADDR_ES7210, 0x06, 0x00); // Power up all blocks
+    codec_wr(ADDR_ES7210, 0x07, 0x20); // OSR = 32
     codec_wr(ADDR_ES7210, 0x40, 0x42); // Analog power
     codec_wr(ADDR_ES7210, 0x41, 0x70); // MIC12 bias
     codec_wr(ADDR_ES7210, 0x42, 0x70); // MIC34 bias

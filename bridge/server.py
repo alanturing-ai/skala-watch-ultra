@@ -3,7 +3,10 @@
 Run on claude-code-server (127.0.0.1:8780 behind https://ai.skala.chat/watch/):
     uvicorn server:app --host 127.0.0.1 --port 8780
 """
+import array
+import math
 import os
+import struct
 import tempfile
 import time
 from typing import Any, Dict, List
@@ -17,6 +20,8 @@ app = FastAPI(title="SKALA Watch Bridge")
 _whisper_model = None
 
 
+import threading
+
 def get_whisper():
     global _whisper_model
     if _whisper_model is None:
@@ -24,12 +29,45 @@ def get_whisper():
         device = os.environ.get("WHISPER_DEVICE", "cpu")
         compute = "float16" if device == "cuda" else "int8"
         model_name = os.environ.get("WHISPER_MODEL", "small")
-        _whisper_model = WhisperModel(model_name, device=device, compute_type=compute)
+        t0 = time.time()
+        try:
+            _whisper_model = WhisperModel(model_name, device=device, compute_type=compute, cpu_threads=8, local_files_only=True)
+        except Exception:
+            _whisper_model = WhisperModel(model_name, device=device, compute_type=compute, cpu_threads=8)
+        print(f"[whisper] loaded {model_name} on {device} in {time.time()-t0:.2f}s", flush=True)
     return _whisper_model
 
 
+@app.on_event("startup")
+def _warmup():
+    threading.Thread(target=get_whisper, daemon=True).start()
+
+
+def normalize_wav(raw: bytes) -> tuple[bytes, int, float]:
+    """Peak-normalize 16-bit PCM WAV so quiet watch mic audio is crisp for Whisper."""
+    if len(raw) <= 44 or raw[:4] != b"RIFF":
+        return raw, 0, 0.0
+    hdr = raw[:44]
+    pcm_bytes = raw[44:]
+    n = len(pcm_bytes) // 2
+    samples = array.array("h")
+    samples.frombytes(pcm_bytes[: n * 2])
+    if not samples:
+        return raw, 0, 0.0
+    # Remove DC offset
+    mean = sum(samples) / len(samples)
+    centered = [s - mean for s in samples]
+    peak = max(abs(x) for x in centered)
+    rms = math.sqrt(sum(x * x for x in centered) / len(centered))
+    if peak > 50:
+        gain = min(40.0, 26000.0 / peak)
+        norm = array.array("h", [max(-32768, min(32767, int(x * gain))) for x in centered])
+        return hdr + norm.tobytes(), int(peak), round(rms, 1)
+    return raw, int(peak), round(rms, 1)
+
+
 CHATS: List[Dict[str, Any]] = [
-    {"id": "office", "name": "Офис SKALA",     "preview": "Ожидание синхронизации с Mac..."},
+    {"id": "office", "name": "Офис SKALA", "preview": "Ожидание синхронизации с Mac..."},
 ]
 MESSAGES: Dict[str, List[Dict[str, Any]]] = {}
 OUTBOX: List[Dict[str, Any]] = []
@@ -57,7 +95,7 @@ def check_sync_auth(authorization: str | None):
 
 @app.get("/health")
 def health():
-    return {"ok": True, "service": "skala-watch-bridge", "chats": len(CHATS), "outbox": len(OUTBOX)}
+    return {"ok": True, "service": "skala-watch-bridge", "chats": len(CHATS), "outbox": len(OUTBOX), "whisper_ready": _whisper_model is not None}
 
 
 @app.post("/watch/sync")
@@ -68,7 +106,6 @@ def sync_from_mac(req: SyncReq, authorization: str | None = Header(default=None)
         CHATS = req.chats[:8]
     if req.messages:
         for cid, msgs in req.messages.items():
-            # Preserve any unsent local outbox items appended at the tail
             pending = [m for m in MESSAGES.get(cid, []) if m.get("pending")]
             MESSAGES[cid] = msgs[-10:] + pending
     return {"ok": True, "chats": len(CHATS)}
@@ -120,19 +157,29 @@ async def send_voice(
     if len(raw) < 100:
         raise HTTPException(status_code=400, detail="Empty audio")
 
+    norm_wav, peak, rms = normalize_wav(raw)
+    try:
+        with open("/tmp/last_watch_voice.wav", "wb") as lf:
+            lf.write(norm_wav)
+    except Exception:
+        pass
+
     tmp_path = None
+    t0 = time.time()
     try:
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
-            tf.write(raw)
+            tf.write(norm_wav)
             tmp_path = tf.name
 
         model = get_whisper()
-        segments, _ = model.transcribe(tmp_path, language="ru", beam_size=1, vad_filter=True)
+        segments, _ = model.transcribe(tmp_path, language="ru", beam_size=1, vad_filter=False)
         text = " ".join(s.text.strip() for s in segments).strip()
+        print(f"[voice] bytes={len(raw)} peak={peak} rms={rms} elapsed={time.time()-t0:.2f}s text={text!r}", flush=True)
         if not text:
-            text = "[Голосовое сообщение]"
+            text = "[Тишина — говори ближе к часам]" if peak < 200 else "[Не распознано]"
     except Exception as e:
-        text = f"[Голосовое: {str(e)[:40]}]"
+        print(f"[voice] err: {e}", flush=True)
+        text = f"[Ошибка: {str(e)[:36]}]"
     finally:
         if tmp_path and os.path.exists(tmp_path):
             os.unlink(tmp_path)
