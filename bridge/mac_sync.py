@@ -22,7 +22,9 @@ SYNC_TOKEN = os.environ.get("SKALA_WATCH_SYNC_TOKEN", "skala-watch-sync-20261202
 def clean_str(s: str, max_len: int = 80) -> str:
     if not s:
         return ""
-    s = " ".join(str(s).replace('"', "'").replace("\\", "/").split())
+    # Strip non-BMP emoji (LVGL SF Compact font supports Latin + Cyrillic BMP only)
+    s = "".join(ch for ch in str(s) if ord(ch) <= 0xFFFF)
+    s = " ".join(s.replace('"', "'").replace("\\", "/").split())
     return s[:max_len]
 
 

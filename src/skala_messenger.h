@@ -40,11 +40,8 @@ static void skala_load_messenger_cfg() {
     g_skala_token = p.getString("tok", "");
     p.end();
 
-    // Default placeholder chats until Bridge is connected
-    g_chat_count = 3;
-    g_chats[0] = {"office", "Офис SKALA",       "Привет! Часы SKALA Ultra онлайн?", 1};
-    g_chats[1] = {"dev",    "Команда Dev",       "Сборка Watch OS v0.6 по OTA!",    0};
-    g_chats[2] = {"fleet",  "Серверная 23/23",   "Все 23/23 станций SKALA в сети",  0};
+    // Start empty — real chats load automatically over Wi-Fi from ai.skala.chat/watch/chats
+    g_chat_count = 0;
 }
 
 static void skala_save_messenger_cfg(const String &api, const String &tok) {
@@ -113,7 +110,9 @@ static bool skala_sync_chats() {
     String body;
     if (skala_https_get("/watch/chats?limit=6", body)) {
         g_skala_online = true;
-        int pos = 0, cnt = 0;
+        int pos = body.indexOf('[');
+        if (pos < 0) pos = 0;
+        int cnt = 0;
         while (cnt < MAX_WATCH_CHATS) {
             int obj = body.indexOf('{', pos);
             if (obj < 0) break;
@@ -128,7 +127,7 @@ static bool skala_sync_chats() {
             }
             pos = end + 1;
         }
-        if (cnt > 0) g_chat_count = cnt;
+        g_chat_count = cnt;
         return true;
     }
     // Fallback: check if ai.skala.chat /health is reachable

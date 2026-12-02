@@ -134,6 +134,8 @@ static int       g_cur_chat_idx = 0;
 static lv_obj_t *lbl_ota_info   = nullptr;
 static lv_obj_t *bar_ota_prog   = nullptr;
 static bool      g_ota_requested = false;
+static bool      g_msg_sync_req  = false;
+static bool      g_msg_boot_synced = false;
 
 // ── Display Power & Hardware OLED Brightness ──
 static void set_screen_power(bool on) {
@@ -232,6 +234,7 @@ static void go_home() {
 static void go_messenger_list() {
     show_screen(scr_main);
     lv_obj_set_tile_id(tv_main, 0, 0, LV_ANIM_ON);
+    if (WiFi.status() == WL_CONNECTED) g_msg_sync_req = true;
 }
 
 static lv_obj_t *make_sf_icon(lv_obj_t *parent, const lv_img_dsc_t *dsc, uint32_t tint_hex) {
@@ -543,6 +546,14 @@ static void rebuild_messenger_list() {
         lv_label_set_text(lbl_msg_status, g_skala_online ? "SKALA ONLINE" : "SKALA ЧАТЫ");
         lv_obj_set_style_text_color(lbl_msg_status,
             lv_color_hex(g_skala_online ? 0x30D158 : 0x0A84FF), 0);
+    }
+    if (g_chat_count == 0) {
+        lv_obj_t *empty = lv_label_create(msg_list_box);
+        lv_label_set_text(empty, WiFi.status() == WL_CONNECTED ? "Загрузка чатов..." : "Подключи Wi-Fi\nдля чатов SKALA");
+        lv_obj_set_style_text_align(empty, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_color(empty, lv_color_hex(0x8E8E93), 0);
+        lv_obj_set_style_text_font(empty, &sf_compact_22, 0);
+        return;
     }
     for (int i = 0; i < g_chat_count; i++) {
         lv_obj_t *card = lv_btn_create(msg_list_box);
@@ -1604,6 +1615,19 @@ void loop() {
         g_ota_requested = false;
         lv_refr_now(nullptr);
         ota_run_cloud_update();
+    }
+
+    if (g_msg_sync_req) {
+        g_msg_sync_req = false;
+        if (lbl_msg_status) lv_label_set_text(lbl_msg_status, "Загрузка...");
+        lv_refr_now(nullptr);
+        skala_sync_chats();
+        rebuild_messenger_list();
+    }
+
+    if (!g_msg_boot_synced && WiFi.status() == WL_CONNECTED) {
+        g_msg_boot_synced = true;
+        g_msg_sync_req = true;
     }
 
     if (g_voice_rec_req) {
