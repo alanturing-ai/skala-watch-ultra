@@ -147,3 +147,74 @@ static bool skala_send_message(const String &chat_id, const String &text) {
     String payload = "{\"chat_id\":\"" + chat_id + "\",\"text\":\"" + safe + "\"}";
     return skala_https_post("/watch/send", payload);
 }
+
+static bool skala_fetch_chat(const String &chat_id) {
+    String body;
+    if (!skala_https_get("/watch/chat/" + chat_id + "?limit=8", body)) return false;
+    g_skala_online = true;
+    int pos = 0, cnt = 0;
+    while (cnt < MAX_WATCH_MSGS) {
+        int obj = body.indexOf('{', pos);
+        if (obj < 0) break;
+        int end = body.indexOf('}', obj);
+        if (end < 0) break;
+        String chunk = body.substring(obj, end + 1);
+        String txt = json_extract_str(chunk, "text");
+        if (txt.length()) {
+            bool out = (chunk.indexOf("\"out\":true") >= 0 || chunk.indexOf("\"out\": true") >= 0);
+            g_msgs[cnt++] = {txt, out};
+        }
+        pos = end + 1;
+    }
+    g_msg_count = cnt;
+    return cnt > 0;
+}
+
+// Stream 16-bit mono PCM as a valid 44-byte WAV over HTTPS to /watch/voice (zero-copy via raw_wav_buf!)
+static bool skala_send_voice(const String &chat_id, uint8_t *raw_wav_buf, int samples, int sample_rate, String &out_text) {
+    out_text = "";
+    if (WiFi.status() != WL_CONNECTED || !raw_wav_buf || samples <= 0) return false;
+
+    uint32_t data_bytes = (uint32_t)samples * 2;
+    uint32_t total_len  = 44 + data_bytes;
+    uint8_t *wav = raw_wav_buf;
+
+    uint32_t riff_sz   = 36 + data_bytes;
+    uint32_t fmt_sz    = 16;
+    uint16_t audio_fmt = 1; // PCM
+    uint16_t channels  = 1;
+    uint32_t sr        = (uint32_t)sample_rate;
+    uint32_t byte_rate = sr * 2;
+    uint16_t block_aln = 2;
+    uint16_t bps       = 16;
+
+    memcpy(wav + 0,  "RIFF", 4); memcpy(wav + 4,  &riff_sz,   4);
+    memcpy(wav + 8,  "WAVE", 4); memcpy(wav + 12, "fmt ",     4);
+    memcpy(wav + 16, &fmt_sz, 4); memcpy(wav + 20, &audio_fmt, 2);
+    memcpy(wav + 22, &channels, 2); memcpy(wav + 24, &sr, 4);
+    memcpy(wav + 28, &byte_rate, 4); memcpy(wav + 32, &block_aln, 2);
+    memcpy(wav + 34, &bps, 2); memcpy(wav + 36, "data", 4);
+    memcpy(wav + 40, &data_bytes, 4);
+
+    WiFiClientSecure client;
+    client.setInsecure();
+    HTTPClient http;
+    http.setTimeout(15000);
+    String url = g_skala_api + "/watch/voice?chat_id=" + chat_id + "&sr=" + String(sample_rate);
+    bool ok = false;
+    if (http.begin(client, url)) {
+        http.addHeader("Content-Type", "audio/wav");
+        if (g_skala_token.length()) {
+            http.addHeader("Authorization", "Bearer " + g_skala_token);
+        }
+        int code = http.POST(wav, total_len);
+        if (code >= 200 && code < 300) {
+            String resp = http.getString();
+            out_text = json_extract_str(resp, "text");
+            ok = true;
+            g_skala_online = true;
+        }
+        http.end();
+    }
+    return ok;
+}

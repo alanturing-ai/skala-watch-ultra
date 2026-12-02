@@ -7,9 +7,10 @@
 #include <Preferences.h>
 #include <HTTPClient.h>
 #include <Update.h>
+#include <LittleFS.h>
 #include <esp_ota_ops.h>
 
-#define SKALA_FW_VERSION "0.8"
+#define SKALA_FW_VERSION "1.0"
 #define SKALA_OTA_VERSION_URL "https://raw.githubusercontent.com/alanturing-ai/skala-watch-ultra/main/version.txt"
 #define SKALA_OTA_DEFAULT_URL "https://github.com/alanturing-ai/skala-watch-ultra/releases/latest/download/firmware.bin"
 
@@ -29,6 +30,8 @@ static String      g_ota_status  = "Готово к обновлению";
 
 static void (*g_ota_progress_cb)(int pct, const char *msg) = nullptr;
 static void (*g_wifi_saved_cb)() = nullptr;
+static void (*g_music_uploaded_cb)() = nullptr;
+static File g_mp3_upload_file;
 
 static void ota_save_config(const String &ssid, const String &pass, const String &url) {
     g_prefs.begin("skala_net", false);
@@ -66,6 +69,10 @@ static String build_portal_html() {
             "<input name='ssid' placeholder='Имя сети Wi-Fi (SSID)' value='" + pre_ssid + "' required>"
             "<input name='pass' type='password' placeholder='Пароль Wi-Fi' autofocus>"
             "<button type='submit'>Подключить часы</button></form></div>";
+    html += "<div class='card'><b>Загрузить музыку (.mp3) на часы</b>"
+            "<form method='POST' action='/upload_mp3' enctype='multipart/form-data'>"
+            "<input type='file' name='mp3' accept='.mp3,audio/mpeg'>"
+            "<button type='submit' style='background:#FA243C'>Загрузить трек на часы</button></form></div>";
     html += "<div class='card'><b>Прошить .bin с телефона (OTA)</b>"
             "<form method='POST' action='/upload' enctype='multipart/form-data'>"
             "<input type='file' name='firmware' accept='.bin'>"
@@ -100,6 +107,26 @@ static void ota_setup_web_routes() {
         WiFi.mode(WIFI_STA);
         WiFi.begin(g_wifi_ssid.c_str(), g_wifi_pass.c_str());
         if (g_wifi_saved_cb) g_wifi_saved_cb();
+    });
+
+    g_web.on("/upload_mp3", HTTP_POST, []() {
+        g_web.send(200, "text/html",
+            "<meta charset='utf-8'><body style='background:#000;color:#30D158;font-family:-apple-system,sans-serif;padding:30px;text-align:center'>"
+            "<h2>Трек загружен на часы!</h2><p><a href='/' style='color:#0A84FF'>Назад</a></p></body>");
+        if (g_music_uploaded_cb) g_music_uploaded_cb();
+    }, []() {
+        HTTPUpload &up = g_web.upload();
+        if (up.status == UPLOAD_FILE_START) {
+            String fname = up.filename;
+            int slash = fname.lastIndexOf('/');
+            if (slash >= 0) fname = fname.substring(slash + 1);
+            if (!fname.startsWith("/")) fname = "/" + fname;
+            g_mp3_upload_file = LittleFS.open(fname, "w");
+        } else if (up.status == UPLOAD_FILE_WRITE) {
+            if (g_mp3_upload_file) g_mp3_upload_file.write(up.buf, up.currentSize);
+        } else if (up.status == UPLOAD_FILE_END) {
+            if (g_mp3_upload_file) g_mp3_upload_file.close();
+        }
     });
 
     g_web.on("/upload", HTTP_POST, []() {

@@ -24,9 +24,11 @@ static bool              g_audio_ok = false;
 static bool              g_mic_ok   = false;
 static bool              g_sound_enabled = true;
 
-// 2.0 sec @ 16kHz mono 16-bit = 64 KB (allocated on demand only!)
+// 3.0 sec @ 8kHz mono 16-bit = 48 KB + 44B WAV header headroom (zero-copy HTTPS upload!)
 static constexpr int     VOICE_SR      = 16000;
-static constexpr int     VOICE_SAMPLES = 24000; // 1.5s crisp voice clip = 48 KB
+static constexpr int     VOICE_REC_SR  = 8000;
+static constexpr int     VOICE_SAMPLES = 24000; // 3.0s crisp voice clip @ 8kHz = 48 KB
+static uint8_t          *g_voice_raw   = nullptr;
 static int16_t          *g_voice_buf   = nullptr;
 static int               g_voice_len   = 0;
 
@@ -165,28 +167,29 @@ static inline void audio_play_chime() {
     audio_play_tone(1318.51f, 150, 0.35f);
 }
 
-// Record 1.5s voice clip from ES7210 mic into RAM buffer
+// Record 3.0s voice clip from ES7210 mic (16kHz decimated to 8kHz mono = 48 KB)
 static inline bool audio_record_clip(void (*progress_cb)(int pct)) {
     if (!g_mic_ok || !g_i2s_rx) return false;
-    if (!g_voice_buf) {
-        g_voice_buf = (int16_t *)malloc(VOICE_SAMPLES * sizeof(int16_t));
+    if (!g_voice_raw) {
+        g_voice_raw = (uint8_t *)malloc(44 + VOICE_SAMPLES * sizeof(int16_t));
+        g_voice_buf = g_voice_raw ? (int16_t *)(g_voice_raw + 44) : nullptr;
     }
     if (!g_voice_buf) return false;
 
     g_voice_len = 0;
-    int16_t stereo[256]; // 128 stereo frames
+    int16_t stereo[256]; // 128 stereo frames @ 16kHz -> 64 mono frames @ 8kHz
     while (g_voice_len < VOICE_SAMPLES) {
         size_t got = 0;
         if (i2s_channel_read(g_i2s_rx, stereo, sizeof(stereo), &got, pdMS_TO_TICKS(50)) == ESP_OK && got > 0) {
             int frames = got / 4;
-            for (int i = 0; i < frames && g_voice_len < VOICE_SAMPLES; i++) {
-                // Take left mic channel (MIC1) with mild boost
-                int32_t s = (int32_t)stereo[i * 2] * 2;
+            for (int i = 0; i + 1 < frames && g_voice_len < VOICE_SAMPLES; i += 2) {
+                // Average 2 consecutive MIC1 samples (anti-alias 16kHz -> 8kHz) with 2x gain
+                int32_t s = ((int32_t)stereo[i * 2] + (int32_t)stereo[(i + 1) * 2]);
                 if (s > 32767) s = 32767;
                 if (s < -32768) s = -32768;
                 g_voice_buf[g_voice_len++] = (int16_t)s;
             }
-            if (progress_cb && (g_voice_len % 2048 < 128)) {
+            if (progress_cb && (g_voice_len % 1536 < 64)) {
                 progress_cb(g_voice_len * 100 / VOICE_SAMPLES);
             }
         }
@@ -195,23 +198,26 @@ static inline bool audio_record_clip(void (*progress_cb)(int pct)) {
     return g_voice_len > 0;
 }
 
-// Play back recorded voice clip through ES8311 speaker
+// Play back recorded 8kHz voice clip through ES8311 speaker (upsampled 2x to 16kHz)
 static inline void audio_play_clip() {
     if (!g_audio_ok || !g_i2s_tx || !g_voice_buf || g_voice_len <= 0) return;
     digitalWrite(PIN_PA_CTRL, HIGH);
     delay(10);
 
-    int16_t stereo[256];
+    int16_t stereo[256]; // 128 stereo frames @ 16kHz = 64 source samples @ 8kHz
     int pos = 0;
     while (pos < g_voice_len) {
-        int chunk = min(128, g_voice_len - pos);
+        int chunk = min(64, g_voice_len - pos);
         for (int i = 0; i < chunk; i++) {
             int16_t s = g_voice_buf[pos + i];
-            stereo[i * 2]     = s;
-            stereo[i * 2 + 1] = s;
+            int idx = i * 4;
+            stereo[idx]     = s;
+            stereo[idx + 1] = s;
+            stereo[idx + 2] = s;
+            stereo[idx + 3] = s;
         }
         size_t w = 0;
-        i2s_channel_write(g_i2s_tx, stereo, chunk * 4, &w, pdMS_TO_TICKS(50));
+        i2s_channel_write(g_i2s_tx, stereo, chunk * 8, &w, pdMS_TO_TICKS(50));
         pos += chunk;
     }
 
@@ -222,8 +228,9 @@ static inline void audio_play_clip() {
 }
 
 static inline void audio_free_clip() {
-    if (g_voice_buf) {
-        free(g_voice_buf);
+    if (g_voice_raw) {
+        free(g_voice_raw);
+        g_voice_raw = nullptr;
         g_voice_buf = nullptr;
         g_voice_len = 0;
     }

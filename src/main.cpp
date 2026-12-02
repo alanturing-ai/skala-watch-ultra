@@ -11,6 +11,7 @@
 #include "ota_wifi.h"
 #include "skala_messenger.h"
 #include "es8311_audio.h"
+#include "music_player.h"
 #include "sf_icons.h"
 
 // ── Apple SF Compact Rounded Fonts (Latin + Cyrillic, 4-bit AA) ──
@@ -57,14 +58,22 @@ static lv_obj_t *scr_wifi_qr    = nullptr; // QR Phone-Connect Captive Portal!
 static lv_obj_t *scr_power      = nullptr; // Power Menu (Hold PWR)
 static lv_obj_t *scr_chat       = nullptr; // SKALA Messenger Thread
 static lv_obj_t *scr_voice      = nullptr; // ES7210 Mic Voice Recorder!
+static lv_obj_t *scr_music      = nullptr; // Apple Watch Music (MP3 Player!)
 static lv_obj_t *scr_ota        = nullptr; // Cloud OTA
 static lv_obj_t *scr_flashlight = nullptr;
+
+// Music Player UI widgets
+static lv_obj_t *lbl_mus_title  = nullptr;
+static lv_obj_t *lbl_mus_sub    = nullptr;
+static lv_obj_t *bar_mus_prog   = nullptr;
+static lv_obj_t *img_mus_play   = nullptr;
 
 // Always-On Display (AOD) state
 static bool      g_aod_active       = false;
 static uint32_t  g_last_touch_ms    = 0;
 static bool      g_voice_rec_req    = false;
 static bool      g_voice_play_req   = false;
+static bool      g_voice_send_req   = false;
 
 // Face 2: Analog California
 static lv_obj_t *line_h = nullptr, *line_m = nullptr, *line_s = nullptr;
@@ -75,12 +84,14 @@ static lv_obj_t *lbl_f2_date = nullptr;
 static lv_obj_t *lbl_voice_st  = nullptr;
 static lv_obj_t *bar_voice_lvl = nullptr;
 
-// Face 0: Apple Watch Ultra Flux
+// Face 0: Apple Watch Ultra Flux (Integrated Modular Window)
+static lv_obj_t *f0_card        = nullptr;
+static lv_obj_t *f0_bat_pill    = nullptr;
+static lv_obj_t *dot_f0_wifi    = nullptr;
 static lv_obj_t *lbl_f0_h       = nullptr;
 static lv_obj_t *lbl_f0_m       = nullptr;
 static lv_obj_t *lbl_f0_date    = nullptr;
 static lv_obj_t *lbl_f0_bat     = nullptr;
-static lv_obj_t *lbl_f0_wifi    = nullptr;
 static lv_obj_t *lbl_f0_steps   = nullptr;
 static lv_obj_t *bar_f0_sec     = nullptr;
 static int       g_theme_idx    = 0;
@@ -89,12 +100,11 @@ struct UltraTheme {
     uint32_t hour_col;
     uint32_t min_col;
     uint32_t accent;
+    uint32_t card_border;
 };
-static const UltraTheme kThemes[4] = {
-    {0xFF9F0A, 0xFFFFFF, 0xFF9F0A}, // Apple Watch Ultra Orange
-    {0x0A84FF, 0xFFFFFF, 0x64D2FF}, // SKALA Cobalt
-    {0x30D158, 0xFFFFFF, 0x63E6BE}, // Mint Sport
-    {0xFF375F, 0xFFD60A, 0xFF375F}, // Night Vision Red
+static const UltraTheme kThemes[2] = {
+    {0xFF9F0A, 0xFFFFFF, 0xFF9F0A, 0x3D2605}, // 0: Apple Watch Ultra Orange (рыжий)
+    {0x0A84FF, 0xFFFFFF, 0x64D2FF, 0x0A2A4A}, // 1: SKALA Cobalt (синий)
 };
 
 // Face 1: Activity
@@ -307,13 +317,27 @@ static void toggle_control_center() {
     if (lv_scr_act() == scr_cc) {
         go_home();
     } else {
-        if (lbl_f0_wifi) {
-        if (WiFi.status() == WL_CONNECTED) {
-            lv_label_set_text(lbl_f0_wifi, "Wi-Fi");
-            lv_obj_set_style_text_color(lbl_f0_wifi, lv_color_hex(0x0A84FF), 0);
-        } else {
-            lv_label_set_text(lbl_f0_wifi, "");
+        if (lbl_mus_title) {
+        String title = music_current_title();
+        lv_label_set_text(lbl_mus_title, title.c_str());
+        if (img_mus_play) lv_img_set_src(img_mus_play, g_music_playing ? &sf_ico_pause : &sf_ico_play);
+        if (bar_mus_prog) lv_bar_set_value(bar_mus_prog, g_music_pct, LV_ANIM_OFF);
+        if (lbl_mus_sub) {
+            if (WiFi.status() == WL_CONNECTED) {
+                char sb[64];
+                snprintf(sb, sizeof(sb), "%d трек(ов) • http://%s", g_track_count, WiFi.localIP().toString().c_str());
+                lv_label_set_text(lbl_mus_sub, sb);
+            } else {
+                char sb[48];
+                snprintf(sb, sizeof(sb), "%d трек(ов) в памяти", g_track_count);
+                lv_label_set_text(lbl_mus_sub, sb);
+            }
         }
+    }
+
+    if (dot_f0_wifi) {
+        lv_obj_set_style_bg_color(dot_f0_wifi,
+            lv_color_hex(WiFi.status() == WL_CONNECTED ? 0x0A84FF : 0x3A3A3C), 0);
     }
 
     refresh_cc_tiles();
@@ -352,13 +376,27 @@ static void connect_to_wifi(const String &ssid, const String &pass) {
     WiFi.begin(ssid.c_str(), pass.c_str());
     ota_setup_web_routes();
     g_ntp_synced = false;
-    if (lbl_f0_wifi) {
-        if (WiFi.status() == WL_CONNECTED) {
-            lv_label_set_text(lbl_f0_wifi, "Wi-Fi");
-            lv_obj_set_style_text_color(lbl_f0_wifi, lv_color_hex(0x0A84FF), 0);
-        } else {
-            lv_label_set_text(lbl_f0_wifi, "");
+    if (lbl_mus_title) {
+        String title = music_current_title();
+        lv_label_set_text(lbl_mus_title, title.c_str());
+        if (img_mus_play) lv_img_set_src(img_mus_play, g_music_playing ? &sf_ico_pause : &sf_ico_play);
+        if (bar_mus_prog) lv_bar_set_value(bar_mus_prog, g_music_pct, LV_ANIM_OFF);
+        if (lbl_mus_sub) {
+            if (WiFi.status() == WL_CONNECTED) {
+                char sb[64];
+                snprintf(sb, sizeof(sb), "%d трек(ов) • http://%s", g_track_count, WiFi.localIP().toString().c_str());
+                lv_label_set_text(lbl_mus_sub, sb);
+            } else {
+                char sb[48];
+                snprintf(sb, sizeof(sb), "%d трек(ов) в памяти", g_track_count);
+                lv_label_set_text(lbl_mus_sub, sb);
+            }
         }
+    }
+
+    if (dot_f0_wifi) {
+        lv_obj_set_style_bg_color(dot_f0_wifi,
+            lv_color_hex(WiFi.status() == WL_CONNECTED ? 0x0A84FF : 0x3A3A3C), 0);
     }
 
     refresh_cc_tiles();
@@ -449,12 +487,13 @@ static void populate_wifi_scan_results(int n) {
 }
 
 static void apply_ultra_theme(int idx) {
-    g_theme_idx = idx % 4;
+    g_theme_idx = idx % 2;
     const UltraTheme &t = kThemes[g_theme_idx];
     lv_obj_set_style_text_color(lbl_f0_h, lv_color_hex(t.hour_col), 0);
     lv_obj_set_style_text_color(lbl_f0_m, lv_color_hex(t.min_col), 0);
     lv_obj_set_style_text_color(lbl_f0_date, lv_color_hex(t.accent), 0);
     lv_obj_set_style_bg_color(bar_f0_sec, lv_color_hex(t.accent), LV_PART_INDICATOR);
+    if (f0_card) lv_obj_set_style_border_color(f0_card, lv_color_hex(t.card_border), 0);
 }
 
 // ── SKALA Messenger Chat Helpers ──
@@ -499,7 +538,13 @@ static void open_chat_thread(int idx) {
     g_cur_chat_idx = idx;
     lv_label_set_text(lbl_chat_title, g_chats[idx].name.c_str());
     lv_obj_clean(chat_msgs_box);
-    append_chat_bubble(g_chats[idx].preview.c_str(), false);
+    if (WiFi.status() == WL_CONNECTED && skala_fetch_chat(g_chats[idx].id)) {
+        for (int i = 0; i < g_msg_count; i++) {
+            append_chat_bubble(g_msgs[i].text.c_str(), g_msgs[i].outgoing);
+        }
+    } else {
+        append_chat_bubble(g_chats[idx].preview.c_str(), false);
+    }
     show_screen(scr_chat);
 }
 
@@ -574,61 +619,92 @@ static void build_main_screen() {
     lv_obj_t *t_f1  = lv_tileview_add_tile(tv_main, 1, 1, (lv_dir_t)(LV_DIR_LEFT | LV_DIR_RIGHT));
     lv_obj_t *t_f2  = lv_tileview_add_tile(tv_main, 2, 1, LV_DIR_LEFT);
 
-    // ── FACE 0: Authentic watchOS 11 Flux + Circular SF Complications ──
+    // ── FACE 0: Integrated watchOS Ultra Modular Window (Orange / Blue) ──
+    // Clean top status bar: Date (left) + Wi-Fi dot + Battery pill (right)
     lbl_f0_date = lv_label_create(t_f0);
-    lv_label_set_text(lbl_f0_date, "ВТ 1 ДЕК");
+    lv_label_set_text(lbl_f0_date, "СР 2 ДЕК");
     lv_obj_set_style_text_font(lbl_f0_date, &sf_compact_22, 0);
-    lv_obj_align(lbl_f0_date, LV_ALIGN_TOP_LEFT, 26, 22);
+    lv_obj_align(lbl_f0_date, LV_ALIGN_TOP_LEFT, 24, 22);
 
-    lbl_f0_bat = lv_label_create(t_f0);
+    f0_bat_pill = lv_obj_create(t_f0);
+    lv_obj_set_size(f0_bat_pill, 84, 34);
+    lv_obj_align(f0_bat_pill, LV_ALIGN_TOP_RIGHT, -20, 16);
+    lv_obj_set_style_radius(f0_bat_pill, 17, 0);
+    lv_obj_set_style_bg_color(f0_bat_pill, lv_color_hex(0x16291A), 0);
+    lv_obj_set_style_bg_opa(f0_bat_pill, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(f0_bat_pill, 1, 0);
+    lv_obj_set_style_border_color(f0_bat_pill, lv_color_hex(0x284D2F), 0);
+    lv_obj_set_style_pad_all(f0_bat_pill, 0, 0);
+    lv_obj_clear_flag(f0_bat_pill, LV_OBJ_FLAG_SCROLLABLE);
+
+    lbl_f0_bat = lv_label_create(f0_bat_pill);
     lv_label_set_text(lbl_f0_bat, "100%");
     lv_obj_set_style_text_color(lbl_f0_bat, lv_color_hex(0x30D158), 0);
-    lv_obj_set_style_text_font(lbl_f0_bat, &sf_compact_22, 0);
-    lv_obj_align(lbl_f0_bat, LV_ALIGN_TOP_RIGHT, -26, 22);
+    lv_obj_set_style_text_font(lbl_f0_bat, &sf_compact_16, 0);
+    lv_obj_center(lbl_f0_bat);
 
-    lbl_f0_wifi = lv_label_create(t_f0);
-    lv_label_set_text(lbl_f0_wifi, "OFFLINE");
-    lv_obj_set_style_text_color(lbl_f0_wifi, lv_color_hex(0x636366), 0);
-    lv_obj_set_style_text_font(lbl_f0_wifi, &sf_compact_16, 0);
-    lv_obj_align(lbl_f0_wifi, LV_ALIGN_TOP_MID, 0, 26);
+    dot_f0_wifi = lv_obj_create(t_f0);
+    lv_obj_set_size(dot_f0_wifi, 12, 12);
+    lv_obj_align(dot_f0_wifi, LV_ALIGN_TOP_RIGHT, -114, 27);
+    lv_obj_set_style_radius(dot_f0_wifi, 6, 0);
+    lv_obj_set_style_bg_color(dot_f0_wifi, lv_color_hex(0x3A3A3C), 0);
+    lv_obj_set_style_bg_opa(dot_f0_wifi, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(dot_f0_wifi, 0, 0);
+    lv_obj_clear_flag(dot_f0_wifi, LV_OBJ_FLAG_SCROLLABLE);
 
-    lbl_f0_h = lv_label_create(t_f0);
-    lv_label_set_text(lbl_f0_h, "21");
+    // Sleek framed time window card (Apple Watch Ultra Modular style!)
+    f0_card = lv_obj_create(t_f0);
+    lv_obj_set_size(f0_card, 376, 296);
+    lv_obj_align(f0_card, LV_ALIGN_CENTER, 0, -24);
+    lv_obj_set_style_radius(f0_card, 40, 0);
+    lv_obj_set_style_bg_color(f0_card, lv_color_hex(0x0D0D0F), 0);
+    lv_obj_set_style_bg_opa(f0_card, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(f0_card, 2, 0);
+    lv_obj_set_style_border_color(f0_card, lv_color_hex(0x3D2605), 0);
+    lv_obj_set_style_pad_all(f0_card, 0, 0);
+    lv_obj_clear_flag(f0_card, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(f0_card, LV_OBJ_FLAG_EVENT_BUBBLE);
+
+    lbl_f0_h = lv_label_create(f0_card);
+    lv_label_set_text(lbl_f0_h, "12");
     lv_obj_set_style_text_font(lbl_f0_h, &sf_compact_116, 0);
-    lv_obj_align(lbl_f0_h, LV_ALIGN_CENTER, 0, -90);
+    lv_obj_align(lbl_f0_h, LV_ALIGN_CENTER, 0, -68);
 
-    lbl_f0_m = lv_label_create(t_f0);
-    lv_label_set_text(lbl_f0_m, "52");
+    lbl_f0_m = lv_label_create(f0_card);
+    lv_label_set_text(lbl_f0_m, "55");
     lv_obj_set_style_text_font(lbl_f0_m, &sf_compact_116, 0);
-    lv_obj_align(lbl_f0_m, LV_ALIGN_CENTER, 0, 26);
+    lv_obj_align(lbl_f0_m, LV_ALIGN_CENTER, 0, 48);
 
-    // Thin hairline seconds bar
-    bar_f0_sec = lv_bar_create(t_f0);
-    lv_obj_set_size(bar_f0_sec, 320, 4);
-    lv_obj_align(bar_f0_sec, LV_ALIGN_BOTTOM_MID, 0, -124);
+    // Smooth seconds hairline integrated into the bottom of the time card
+    bar_f0_sec = lv_bar_create(f0_card);
+    lv_obj_set_size(bar_f0_sec, 300, 5);
+    lv_obj_align(bar_f0_sec, LV_ALIGN_BOTTOM_MID, 0, -16);
     lv_bar_set_range(bar_f0_sec, 0, 59);
     lv_bar_set_value(bar_f0_sec, 0, LV_ANIM_OFF);
-    lv_obj_set_style_bg_color(bar_f0_sec, lv_color_hex(0x1C1C1E), LV_PART_MAIN);
+    lv_obj_set_style_radius(bar_f0_sec, 3, LV_PART_MAIN);
+    lv_obj_set_style_radius(bar_f0_sec, 3, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(bar_f0_sec, lv_color_hex(0x242426), LV_PART_MAIN);
 
-    // 3 Authentic Circular Apple Watch Complications (88x88 circles with SF Symbols!)
-    auto make_circle_comp = [&](lv_align_t al, int dx, const lv_img_dsc_t *ico, uint32_t tint, lv_event_cb_t cb) {
+    // 3 Authentic Circular Apple Watch Complications with subtle tinted rings
+    auto make_circle_comp = [&](lv_align_t al, int dx, const lv_img_dsc_t *ico, uint32_t tint, uint32_t ring, lv_event_cb_t cb) {
         lv_obj_t *c = lv_btn_create(t_f0);
         lv_obj_set_size(c, 88, 88);
-        lv_obj_align(c, al, dx, -20);
+        lv_obj_align(c, al, dx, -18);
         lv_obj_set_style_radius(c, 44, 0);
-        lv_obj_set_style_bg_color(c, lv_color_hex(0x1C1C1E), 0);
-        lv_obj_set_style_bg_color(c, lv_color_hex(0x3A3A3C), LV_STATE_PRESSED);
+        lv_obj_set_style_bg_color(c, lv_color_hex(0x161618), 0);
+        lv_obj_set_style_bg_color(c, lv_color_hex(0x2C2C2E), LV_STATE_PRESSED);
         lv_obj_set_style_shadow_width(c, 0, 0);
-        lv_obj_set_style_border_width(c, 0, 0);
+        lv_obj_set_style_border_width(c, 2, 0);
+        lv_obj_set_style_border_color(c, lv_color_hex(ring), 0);
         if (cb) lv_obj_add_event_cb(c, cb, LV_EVENT_CLICKED, nullptr);
         lv_obj_t *im = make_sf_icon(c, ico, tint);
         lv_obj_center(im);
         return c;
     };
 
-    make_circle_comp(LV_ALIGN_BOTTOM_LEFT,  32, &sf_ico_msg,  0x0A84FF, [](lv_event_t*){ go_messenger_list(); });
-    make_circle_comp(LV_ALIGN_BOTTOM_MID,    0, &sf_ico_walk, 0x30D158, [](lv_event_t*){ lv_obj_set_tile_id(tv_main, 1, 1, LV_ANIM_ON); });
-    make_circle_comp(LV_ALIGN_BOTTOM_RIGHT,-32, &sf_ico_wifi, 0xFF9F0A, [](lv_event_t*){ toggle_control_center(); });
+    make_circle_comp(LV_ALIGN_BOTTOM_LEFT,  32, &sf_ico_msg,   0x0A84FF, 0x163459, [](lv_event_t*){ go_messenger_list(); });
+    make_circle_comp(LV_ALIGN_BOTTOM_MID,    0, &sf_ico_music, 0xFF9F0A, 0x3D2605, [](lv_event_t*){ show_screen(scr_music); });
+    make_circle_comp(LV_ALIGN_BOTTOM_RIGHT,-32, &sf_ico_wifi,  0x64D2FF, 0x163459, [](lv_event_t*){ toggle_control_center(); });
 
     lv_obj_add_event_cb(t_f0, [](lv_event_t*){ apply_ultra_theme(g_theme_idx + 1); }, LV_EVENT_SHORT_CLICKED, nullptr);
     apply_ultra_theme(0);
@@ -800,13 +876,27 @@ static void build_control_center_screen() {
     lv_obj_add_event_cb(btn_cc_lte, [](lv_event_t*) {
         g_lte_enabled = !g_lte_enabled;
         if (g_lte_enabled) g_airplane_enabled = false;
-        if (lbl_f0_wifi) {
-        if (WiFi.status() == WL_CONNECTED) {
-            lv_label_set_text(lbl_f0_wifi, "Wi-Fi");
-            lv_obj_set_style_text_color(lbl_f0_wifi, lv_color_hex(0x0A84FF), 0);
-        } else {
-            lv_label_set_text(lbl_f0_wifi, "");
+        if (lbl_mus_title) {
+        String title = music_current_title();
+        lv_label_set_text(lbl_mus_title, title.c_str());
+        if (img_mus_play) lv_img_set_src(img_mus_play, g_music_playing ? &sf_ico_pause : &sf_ico_play);
+        if (bar_mus_prog) lv_bar_set_value(bar_mus_prog, g_music_pct, LV_ANIM_OFF);
+        if (lbl_mus_sub) {
+            if (WiFi.status() == WL_CONNECTED) {
+                char sb[64];
+                snprintf(sb, sizeof(sb), "%d трек(ов) • http://%s", g_track_count, WiFi.localIP().toString().c_str());
+                lv_label_set_text(lbl_mus_sub, sb);
+            } else {
+                char sb[48];
+                snprintf(sb, sizeof(sb), "%d трек(ов) в памяти", g_track_count);
+                lv_label_set_text(lbl_mus_sub, sb);
+            }
         }
+    }
+
+    if (dot_f0_wifi) {
+        lv_obj_set_style_bg_color(dot_f0_wifi,
+            lv_color_hex(WiFi.status() == WL_CONNECTED ? 0x0A84FF : 0x3A3A3C), 0);
     }
 
     refresh_cc_tiles();
@@ -834,13 +924,27 @@ static void build_control_center_screen() {
             WiFi.disconnect(true);
             WiFi.mode(WIFI_OFF);
         }
-        if (lbl_f0_wifi) {
-        if (WiFi.status() == WL_CONNECTED) {
-            lv_label_set_text(lbl_f0_wifi, "Wi-Fi");
-            lv_obj_set_style_text_color(lbl_f0_wifi, lv_color_hex(0x0A84FF), 0);
-        } else {
-            lv_label_set_text(lbl_f0_wifi, "");
+        if (lbl_mus_title) {
+        String title = music_current_title();
+        lv_label_set_text(lbl_mus_title, title.c_str());
+        if (img_mus_play) lv_img_set_src(img_mus_play, g_music_playing ? &sf_ico_pause : &sf_ico_play);
+        if (bar_mus_prog) lv_bar_set_value(bar_mus_prog, g_music_pct, LV_ANIM_OFF);
+        if (lbl_mus_sub) {
+            if (WiFi.status() == WL_CONNECTED) {
+                char sb[64];
+                snprintf(sb, sizeof(sb), "%d трек(ов) • http://%s", g_track_count, WiFi.localIP().toString().c_str());
+                lv_label_set_text(lbl_mus_sub, sb);
+            } else {
+                char sb[48];
+                snprintf(sb, sizeof(sb), "%d трек(ов) в памяти", g_track_count);
+                lv_label_set_text(lbl_mus_sub, sb);
+            }
         }
+    }
+
+    if (dot_f0_wifi) {
+        lv_obj_set_style_bg_color(dot_f0_wifi,
+            lv_color_hex(WiFi.status() == WL_CONNECTED ? 0x0A84FF : 0x3A3A3C), 0);
     }
 
     refresh_cc_tiles();
@@ -857,13 +961,27 @@ static void build_control_center_screen() {
             WiFi.mode(WIFI_STA);
             WiFi.begin(g_wifi_ssid.c_str(), g_wifi_pass.c_str());
         }
-        if (lbl_f0_wifi) {
-        if (WiFi.status() == WL_CONNECTED) {
-            lv_label_set_text(lbl_f0_wifi, "Wi-Fi");
-            lv_obj_set_style_text_color(lbl_f0_wifi, lv_color_hex(0x0A84FF), 0);
-        } else {
-            lv_label_set_text(lbl_f0_wifi, "");
+        if (lbl_mus_title) {
+        String title = music_current_title();
+        lv_label_set_text(lbl_mus_title, title.c_str());
+        if (img_mus_play) lv_img_set_src(img_mus_play, g_music_playing ? &sf_ico_pause : &sf_ico_play);
+        if (bar_mus_prog) lv_bar_set_value(bar_mus_prog, g_music_pct, LV_ANIM_OFF);
+        if (lbl_mus_sub) {
+            if (WiFi.status() == WL_CONNECTED) {
+                char sb[64];
+                snprintf(sb, sizeof(sb), "%d трек(ов) • http://%s", g_track_count, WiFi.localIP().toString().c_str());
+                lv_label_set_text(lbl_mus_sub, sb);
+            } else {
+                char sb[48];
+                snprintf(sb, sizeof(sb), "%d трек(ов) в памяти", g_track_count);
+                lv_label_set_text(lbl_mus_sub, sb);
+            }
         }
+    }
+
+    if (dot_f0_wifi) {
+        lv_obj_set_style_bg_color(dot_f0_wifi,
+            lv_color_hex(WiFi.status() == WL_CONNECTED ? 0x0A84FF : 0x3A3A3C), 0);
     }
 
     refresh_cc_tiles();
@@ -921,13 +1039,27 @@ static void build_control_center_screen() {
         gfx->setBrightness(g_oled_bright);
     }, LV_EVENT_VALUE_CHANGED, nullptr);
 
-    if (lbl_f0_wifi) {
-        if (WiFi.status() == WL_CONNECTED) {
-            lv_label_set_text(lbl_f0_wifi, "Wi-Fi");
-            lv_obj_set_style_text_color(lbl_f0_wifi, lv_color_hex(0x0A84FF), 0);
-        } else {
-            lv_label_set_text(lbl_f0_wifi, "");
+    if (lbl_mus_title) {
+        String title = music_current_title();
+        lv_label_set_text(lbl_mus_title, title.c_str());
+        if (img_mus_play) lv_img_set_src(img_mus_play, g_music_playing ? &sf_ico_pause : &sf_ico_play);
+        if (bar_mus_prog) lv_bar_set_value(bar_mus_prog, g_music_pct, LV_ANIM_OFF);
+        if (lbl_mus_sub) {
+            if (WiFi.status() == WL_CONNECTED) {
+                char sb[64];
+                snprintf(sb, sizeof(sb), "%d трек(ов) • http://%s", g_track_count, WiFi.localIP().toString().c_str());
+                lv_label_set_text(lbl_mus_sub, sb);
+            } else {
+                char sb[48];
+                snprintf(sb, sizeof(sb), "%d трек(ов) в памяти", g_track_count);
+                lv_label_set_text(lbl_mus_sub, sb);
+            }
         }
+    }
+
+    if (dot_f0_wifi) {
+        lv_obj_set_style_bg_color(dot_f0_wifi,
+            lv_color_hex(WiFi.status() == WL_CONNECTED ? 0x0A84FF : 0x3A3A3C), 0);
     }
 
     refresh_cc_tiles();
@@ -1144,26 +1276,26 @@ static void build_sub_screens() {
     lv_obj_align(q1, LV_ALIGN_BOTTOM_LEFT, 18, -22);
     lv_obj_t *q2 = make_pill(scr_chat, "В пути", 0x0A84FF, 126, 52, [](lv_event_t*){ send_watch_reply("В пути, скоро буду"); });
     lv_obj_align(q2, LV_ALIGN_BOTTOM_MID, -4, -22);
-    lv_obj_t *q3 = make_pill(scr_chat, "Голос", 0xFF375F, 114, 52, [](lv_event_t*){
-        if (lbl_voice_st) lv_label_set_text(lbl_voice_st, g_mic_ok ? "Нажми «Записать» (1.5с)" : "Микрофон не найден");
+    lv_obj_t *q3 = make_pill(scr_chat, "Голос", 0xFF9F0A, 114, 52, [](lv_event_t*){
+        if (lbl_voice_st) lv_label_set_text(lbl_voice_st, g_mic_ok ? "Нажми «Записать» (3с)" : "Микрофон не найден");
         if (bar_voice_lvl) lv_bar_set_value(bar_voice_lvl, 0, LV_ANIM_OFF);
         show_screen(scr_voice);
     });
     lv_obj_align(q3, LV_ALIGN_BOTTOM_RIGHT, -18, -22);
 
-    // Voice Recorder & Playback Screen (ES7210 Mic -> ES8311 Speaker!)
+    // Voice Recorder & STT-to-Chat Screen (ES7210 Mic -> SKALA Whisper Bridge!)
     scr_voice = lv_obj_create(nullptr);
     lv_obj_set_style_bg_color(scr_voice, lv_color_hex(0x000000), 0);
     lv_obj_set_style_bg_opa(scr_voice, LV_OPA_COVER, 0);
 
     lv_obj_t *vt = lv_label_create(scr_voice);
     lv_label_set_text(vt, "ГОЛОС SKALA");
-    lv_obj_set_style_text_color(vt, lv_color_hex(0xFF375F), 0);
+    lv_obj_set_style_text_color(vt, lv_color_hex(0xFF9F0A), 0);
     lv_obj_set_style_text_font(vt, &sf_compact_30, 0);
     lv_obj_align(vt, LV_ALIGN_TOP_MID, 0, 28);
 
     lbl_voice_st = lv_label_create(scr_voice);
-    lv_label_set_text(lbl_voice_st, "Нажми «Записать» (1.5с)");
+    lv_label_set_text(lbl_voice_st, "Нажми «Записать» (3с)");
     lv_obj_set_style_text_align(lbl_voice_st, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_color(lbl_voice_st, lv_color_hex(0xE5E5EA), 0);
     lv_obj_set_style_text_font(lbl_voice_st, &sf_compact_22, 0);
@@ -1176,9 +1308,9 @@ static void build_sub_screens() {
     lv_obj_set_style_radius(bar_voice_lvl, 9, LV_PART_MAIN);
     lv_obj_set_style_radius(bar_voice_lvl, 9, LV_PART_INDICATOR);
     lv_obj_set_style_bg_color(bar_voice_lvl, lv_color_hex(0x1C1C1E), LV_PART_MAIN);
-    lv_obj_set_style_bg_color(bar_voice_lvl, lv_color_hex(0xFF375F), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(bar_voice_lvl, lv_color_hex(0xFF9F0A), LV_PART_INDICATOR);
 
-    lv_obj_t *vb1 = make_pill(scr_voice, "Записать (1.5с)", 0xFF375F, 340, 62, [](lv_event_t*){
+    lv_obj_t *vb1 = make_pill(scr_voice, "Записать (3с)", 0xFF9F0A, 340, 62, [](lv_event_t*){
         lv_label_set_text(lbl_voice_st, "Говори в часы...");
         g_voice_rec_req = true;
     });
@@ -1190,10 +1322,13 @@ static void build_sub_screens() {
     });
     lv_obj_align(vb2, LV_ALIGN_CENTER, -88, 84);
 
-    lv_obj_t *vb3 = make_pill(scr_voice, "В чат", 0x30D158, 164, 58, [](lv_event_t*){
-        audio_free_clip();
-        show_screen(scr_chat);
-        send_watch_reply("[Голосовое 1.5с]");
+    lv_obj_t *vb3 = make_pill(scr_voice, "Отправить", 0x30D158, 164, 58, [](lv_event_t*){
+        if (!g_voice_raw || g_voice_len <= 0) {
+            if (lbl_voice_st) lv_label_set_text(lbl_voice_st, "Сначала запиши голос");
+            return;
+        }
+        if (lbl_voice_st) lv_label_set_text(lbl_voice_st, "Распознаю голос...");
+        g_voice_send_req = true;
     });
     lv_obj_align(vb3, LV_ALIGN_CENTER, 88, 84);
 
@@ -1202,6 +1337,89 @@ static void build_sub_screens() {
         show_screen(scr_chat);
     });
     lv_obj_align(vb4, LV_ALIGN_BOTTOM_MID, 0, -24);
+
+    // Apple Watch Music (Now Playing — MP3 Player + ES8311 Speaker!)
+    scr_music = lv_obj_create(nullptr);
+    lv_obj_set_style_bg_color(scr_music, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(scr_music, LV_OPA_COVER, 0);
+
+    lv_obj_t *mbk = lv_btn_create(scr_music);
+    lv_obj_set_size(mbk, 54, 54);
+    lv_obj_align(mbk, LV_ALIGN_TOP_LEFT, 14, 14);
+    lv_obj_set_style_radius(mbk, 27, 0);
+    lv_obj_set_style_bg_color(mbk, lv_color_hex(0x1C1C1E), 0);
+    lv_obj_set_style_shadow_width(mbk, 0, 0);
+    lv_obj_set_style_border_width(mbk, 0, 0);
+    lv_obj_add_event_cb(mbk, [](lv_event_t*){ go_home(); }, LV_EVENT_CLICKED, nullptr);
+    lv_obj_t *mbki = make_sf_icon(mbk, &sf_ico_back, 0xFFFFFF);
+    lv_obj_center(mbki);
+
+    lv_obj_t *mhdr = lv_label_create(scr_music);
+    lv_label_set_text(mhdr, "МУЗЫКА");
+    lv_obj_set_style_text_color(mhdr, lv_color_hex(0xFA243C), 0);
+    lv_obj_set_style_text_font(mhdr, &sf_compact_22, 0);
+    lv_obj_align(mhdr, LV_ALIGN_TOP_RIGHT, -22, 26);
+
+    lbl_mus_title = lv_label_create(scr_music);
+    lv_label_set_text(lbl_mus_title, "SKALA Synth Demo");
+    lv_obj_set_width(lbl_mus_title, 360);
+    lv_label_set_long_mode(lbl_mus_title, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(lbl_mus_title, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_color(lbl_mus_title, lv_color_white(), 0);
+    lv_obj_set_style_text_font(lbl_mus_title, &sf_compact_30, 0);
+    lv_obj_align(lbl_mus_title, LV_ALIGN_TOP_MID, 0, 96);
+
+    lbl_mus_sub = lv_label_create(scr_music);
+    lv_label_set_text(lbl_mus_sub, "Загрузи MP3 через браузер");
+    lv_obj_set_style_text_align(lbl_mus_sub, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_color(lbl_mus_sub, lv_color_hex(0x8E8E93), 0);
+    lv_obj_set_style_text_font(lbl_mus_sub, &sf_compact_16, 0);
+    lv_obj_align(lbl_mus_sub, LV_ALIGN_TOP_MID, 0, 144);
+
+    bar_mus_prog = lv_bar_create(scr_music);
+    lv_obj_set_size(bar_mus_prog, 340, 8);
+    lv_obj_align(bar_mus_prog, LV_ALIGN_CENTER, 0, -48);
+    lv_bar_set_range(bar_mus_prog, 0, 100);
+    lv_obj_set_style_radius(bar_mus_prog, 4, LV_PART_MAIN);
+    lv_obj_set_style_radius(bar_mus_prog, 4, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(bar_mus_prog, lv_color_hex(0x2C2C2E), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(bar_mus_prog, lv_color_hex(0xFA243C), LV_PART_INDICATOR);
+
+    // Prev / Play-Pause / Next Controls
+    auto mk_mbtn = [&](int sz, uint32_t bg, int dx, const lv_img_dsc_t *ico, lv_event_cb_t cb, lv_obj_t **out_img = nullptr) {
+        lv_obj_t *b = lv_btn_create(scr_music);
+        lv_obj_set_size(b, sz, sz);
+        lv_obj_align(b, LV_ALIGN_CENTER, dx, 36);
+        lv_obj_set_style_radius(b, sz / 2, 0);
+        lv_obj_set_style_bg_color(b, lv_color_hex(bg), 0);
+        lv_obj_set_style_bg_color(b, lv_color_hex(0x48484A), LV_STATE_PRESSED);
+        lv_obj_set_style_shadow_width(b, 0, 0);
+        lv_obj_set_style_border_width(b, 0, 0);
+        lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, nullptr);
+        lv_obj_t *im = make_sf_icon(b, ico, 0xFFFFFF);
+        lv_obj_center(im);
+        if (out_img) *out_img = im;
+        return b;
+    };
+
+    mk_mbtn(74, 0x1C1C1E, -124, &sf_ico_prev, [](lv_event_t*){ music_prev(); });
+    mk_mbtn(98, 0xFA243C,    0, &sf_ico_play, [](lv_event_t*){ music_toggle_play(); }, &img_mus_play);
+    mk_mbtn(74, 0x1C1C1E,  124, &sf_ico_next, [](lv_event_t*){ music_next(); });
+
+    // Hardware ES8311 Volume Slider
+    lv_obj_t *vsld = lv_slider_create(scr_music);
+    lv_obj_set_size(vsld, 330, 32);
+    lv_obj_align(vsld, LV_ALIGN_BOTTOM_MID, 0, -40);
+    lv_slider_set_range(vsld, 0, 100);
+    lv_slider_set_value(vsld, g_music_vol, LV_ANIM_OFF);
+    lv_obj_set_style_radius(vsld, 16, LV_PART_MAIN);
+    lv_obj_set_style_radius(vsld, 16, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(vsld, lv_color_hex(0x2C2C2E), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(vsld, lv_color_hex(0xFA243C), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(vsld, lv_color_white(), LV_PART_KNOB);
+    lv_obj_add_event_cb(vsld, [](lv_event_t *e){
+        music_set_volume((uint8_t)lv_slider_get_value(lv_event_get_target(e)));
+    }, LV_EVENT_VALUE_CHANGED, nullptr);
 
     // Cloud OTA
     scr_ota = lv_obj_create(nullptr);
@@ -1327,13 +1545,27 @@ static void update_ui_1hz() {
         }
     }
 
-    if (lbl_f0_wifi) {
-        if (WiFi.status() == WL_CONNECTED) {
-            lv_label_set_text(lbl_f0_wifi, "Wi-Fi");
-            lv_obj_set_style_text_color(lbl_f0_wifi, lv_color_hex(0x0A84FF), 0);
-        } else {
-            lv_label_set_text(lbl_f0_wifi, "");
+    if (lbl_mus_title) {
+        String title = music_current_title();
+        lv_label_set_text(lbl_mus_title, title.c_str());
+        if (img_mus_play) lv_img_set_src(img_mus_play, g_music_playing ? &sf_ico_pause : &sf_ico_play);
+        if (bar_mus_prog) lv_bar_set_value(bar_mus_prog, g_music_pct, LV_ANIM_OFF);
+        if (lbl_mus_sub) {
+            if (WiFi.status() == WL_CONNECTED) {
+                char sb[64];
+                snprintf(sb, sizeof(sb), "%d трек(ов) • http://%s", g_track_count, WiFi.localIP().toString().c_str());
+                lv_label_set_text(lbl_mus_sub, sb);
+            } else {
+                char sb[48];
+                snprintf(sb, sizeof(sb), "%d трек(ов) в памяти", g_track_count);
+                lv_label_set_text(lbl_mus_sub, sb);
+            }
         }
+    }
+
+    if (dot_f0_wifi) {
+        lv_obj_set_style_bg_color(dot_f0_wifi,
+            lv_color_hex(WiFi.status() == WL_CONNECTED ? 0x0A84FF : 0x3A3A3C), 0);
     }
 
     refresh_cc_tiles();
@@ -1351,6 +1583,8 @@ void setup() {
     rtc_init_default();
     imu_init(g_imu);
     audio_init();
+    music_init();
+    g_music_uploaded_cb = []() { music_scan_tracks(); };
 
     if (!gfx->begin(80000000)) gfx->begin(40000000);
     gfx->fillScreen(0x0000);
@@ -1384,13 +1618,27 @@ void setup() {
         g_wifi_enabled = true;
         g_airplane_enabled = false;
         g_ntp_synced = false;
-        if (lbl_f0_wifi) {
-        if (WiFi.status() == WL_CONNECTED) {
-            lv_label_set_text(lbl_f0_wifi, "Wi-Fi");
-            lv_obj_set_style_text_color(lbl_f0_wifi, lv_color_hex(0x0A84FF), 0);
-        } else {
-            lv_label_set_text(lbl_f0_wifi, "");
+        if (lbl_mus_title) {
+        String title = music_current_title();
+        lv_label_set_text(lbl_mus_title, title.c_str());
+        if (img_mus_play) lv_img_set_src(img_mus_play, g_music_playing ? &sf_ico_pause : &sf_ico_play);
+        if (bar_mus_prog) lv_bar_set_value(bar_mus_prog, g_music_pct, LV_ANIM_OFF);
+        if (lbl_mus_sub) {
+            if (WiFi.status() == WL_CONNECTED) {
+                char sb[64];
+                snprintf(sb, sizeof(sb), "%d трек(ов) • http://%s", g_track_count, WiFi.localIP().toString().c_str());
+                lv_label_set_text(lbl_mus_sub, sb);
+            } else {
+                char sb[48];
+                snprintf(sb, sizeof(sb), "%d трек(ов) в памяти", g_track_count);
+                lv_label_set_text(lbl_mus_sub, sb);
+            }
         }
+    }
+
+    if (dot_f0_wifi) {
+        lv_obj_set_style_bg_color(dot_f0_wifi,
+            lv_color_hex(WiFi.status() == WL_CONNECTED ? 0x0A84FF : 0x3A3A3C), 0);
     }
 
     refresh_cc_tiles();
@@ -1435,7 +1683,26 @@ void loop() {
         g_voice_play_req = false;
         lv_refr_now(nullptr);
         audio_play_clip();
-        if (lbl_voice_st) lv_label_set_text(lbl_voice_st, "Готово! Можно «В чат»");
+        if (lbl_voice_st) lv_label_set_text(lbl_voice_st, "Готово! Жми «Отправить»");
+    }
+
+    if (g_voice_send_req) {
+        g_voice_send_req = false;
+        lv_refr_now(nullptr);
+        String transcript;
+        String cid = (g_cur_chat_idx >= 0 && g_cur_chat_idx < g_chat_count) ? g_chats[g_cur_chat_idx].id : String("office");
+        bool ok = skala_send_voice(cid, g_voice_raw, g_voice_len, VOICE_REC_SR, transcript);
+        audio_free_clip();
+        show_screen(scr_chat);
+        if (ok && transcript.length()) {
+            append_chat_bubble(transcript.c_str(), true);
+            if (g_cur_chat_idx >= 0 && g_cur_chat_idx < g_chat_count) {
+                g_chats[g_cur_chat_idx].preview = String("Вы: ") + transcript;
+            }
+            audio_play_chime();
+        } else {
+            send_watch_reply("[Голосовое 3с]");
+        }
     }
 
     // Auto Always-On Display (AOD) after 20s idle on main screen
