@@ -84,15 +84,11 @@ static lv_obj_t *lbl_f2_date = nullptr;
 static lv_obj_t *lbl_voice_st  = nullptr;
 static lv_obj_t *bar_voice_lvl = nullptr;
 
-// Face 0: Apple Watch Ultra Flux (Integrated Modular Window)
-static lv_obj_t *f0_card        = nullptr;
-static lv_obj_t *f0_bat_pill    = nullptr;
-static lv_obj_t *dot_f0_wifi    = nullptr;
+// Face 0: Pure AMOLED Apple Watch Ultra Flux (Clean — Seconds Top Bar + Big Time + 3 Complications)
 static lv_obj_t *lbl_f0_h       = nullptr;
 static lv_obj_t *lbl_f0_m       = nullptr;
-static lv_obj_t *lbl_f0_date    = nullptr;
-static lv_obj_t *lbl_f0_bat     = nullptr;
-static lv_obj_t *lbl_f0_steps   = nullptr;
+static lv_obj_t *lbl_f0_wday    = nullptr;
+static lv_obj_t *lbl_f0_day     = nullptr;
 static lv_obj_t *bar_f0_sec     = nullptr;
 static int       g_theme_idx    = 0;
 
@@ -100,11 +96,10 @@ struct UltraTheme {
     uint32_t hour_col;
     uint32_t min_col;
     uint32_t accent;
-    uint32_t card_border;
 };
 static const UltraTheme kThemes[2] = {
-    {0xFF9F0A, 0xFFFFFF, 0xFF9F0A, 0x3D2605}, // 0: Apple Watch Ultra Orange (рыжий)
-    {0x0A84FF, 0xFFFFFF, 0x64D2FF, 0x0A2A4A}, // 1: SKALA Cobalt (синий)
+    {0xFF9F0A, 0xFFFFFF, 0xFF9F0A}, // 0: Apple Watch Ultra Orange (рыжий)
+    {0x0A84FF, 0xFFFFFF, 0x64D2FF}, // 1: SKALA Cobalt (синий)
 };
 
 // Face 1: Activity
@@ -335,10 +330,7 @@ static void toggle_control_center() {
         }
     }
 
-    if (dot_f0_wifi) {
-        lv_obj_set_style_bg_color(dot_f0_wifi,
-            lv_color_hex(WiFi.status() == WL_CONNECTED ? 0x0A84FF : 0x3A3A3C), 0);
-    }
+
 
     refresh_cc_tiles();
         show_screen(scr_cc);
@@ -394,10 +386,7 @@ static void connect_to_wifi(const String &ssid, const String &pass) {
         }
     }
 
-    if (dot_f0_wifi) {
-        lv_obj_set_style_bg_color(dot_f0_wifi,
-            lv_color_hex(WiFi.status() == WL_CONNECTED ? 0x0A84FF : 0x3A3A3C), 0);
-    }
+
 
     refresh_cc_tiles();
     show_screen(scr_cc);
@@ -491,9 +480,8 @@ static void apply_ultra_theme(int idx) {
     const UltraTheme &t = kThemes[g_theme_idx];
     lv_obj_set_style_text_color(lbl_f0_h, lv_color_hex(t.hour_col), 0);
     lv_obj_set_style_text_color(lbl_f0_m, lv_color_hex(t.min_col), 0);
-    lv_obj_set_style_text_color(lbl_f0_date, lv_color_hex(t.accent), 0);
+    if (lbl_f0_wday) lv_obj_set_style_text_color(lbl_f0_wday, lv_color_hex(t.accent), 0);
     lv_obj_set_style_bg_color(bar_f0_sec, lv_color_hex(t.accent), LV_PART_INDICATOR);
-    if (f0_card) lv_obj_set_style_border_color(f0_card, lv_color_hex(t.card_border), 0);
 }
 
 // ── SKALA Messenger Chat Helpers ──
@@ -619,92 +607,59 @@ static void build_main_screen() {
     lv_obj_t *t_f1  = lv_tileview_add_tile(tv_main, 1, 1, (lv_dir_t)(LV_DIR_LEFT | LV_DIR_RIGHT));
     lv_obj_t *t_f2  = lv_tileview_add_tile(tv_main, 2, 1, LV_DIR_LEFT);
 
-    // ── FACE 0: Integrated watchOS Ultra Modular Window (Orange / Blue) ──
-    // Clean top status bar: Date (left) + Wi-Fi dot + Battery pill (right)
-    lbl_f0_date = lv_label_create(t_f0);
-    lv_label_set_text(lbl_f0_date, "СР 2 ДЕК");
-    lv_obj_set_style_text_font(lbl_f0_date, &sf_compact_22, 0);
-    lv_obj_align(lbl_f0_date, LV_ALIGN_TOP_LEFT, 24, 22);
-
-    f0_bat_pill = lv_obj_create(t_f0);
-    lv_obj_set_size(f0_bat_pill, 84, 34);
-    lv_obj_align(f0_bat_pill, LV_ALIGN_TOP_RIGHT, -20, 16);
-    lv_obj_set_style_radius(f0_bat_pill, 17, 0);
-    lv_obj_set_style_bg_color(f0_bat_pill, lv_color_hex(0x16291A), 0);
-    lv_obj_set_style_bg_opa(f0_bat_pill, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(f0_bat_pill, 1, 0);
-    lv_obj_set_style_border_color(f0_bat_pill, lv_color_hex(0x284D2F), 0);
-    lv_obj_set_style_pad_all(f0_bat_pill, 0, 0);
-    lv_obj_clear_flag(f0_bat_pill, LV_OBJ_FLAG_SCROLLABLE);
-
-    lbl_f0_bat = lv_label_create(f0_bat_pill);
-    lv_label_set_text(lbl_f0_bat, "100%");
-    lv_obj_set_style_text_color(lbl_f0_bat, lv_color_hex(0x30D158), 0);
-    lv_obj_set_style_text_font(lbl_f0_bat, &sf_compact_16, 0);
-    lv_obj_center(lbl_f0_bat);
-
-    dot_f0_wifi = lv_obj_create(t_f0);
-    lv_obj_set_size(dot_f0_wifi, 12, 12);
-    lv_obj_align(dot_f0_wifi, LV_ALIGN_TOP_RIGHT, -114, 27);
-    lv_obj_set_style_radius(dot_f0_wifi, 6, 0);
-    lv_obj_set_style_bg_color(dot_f0_wifi, lv_color_hex(0x3A3A3C), 0);
-    lv_obj_set_style_bg_opa(dot_f0_wifi, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(dot_f0_wifi, 0, 0);
-    lv_obj_clear_flag(dot_f0_wifi, LV_OBJ_FLAG_SCROLLABLE);
-
-    // Sleek framed time window card (Apple Watch Ultra Modular style!)
-    f0_card = lv_obj_create(t_f0);
-    lv_obj_set_size(f0_card, 376, 296);
-    lv_obj_align(f0_card, LV_ALIGN_CENTER, 0, -24);
-    lv_obj_set_style_radius(f0_card, 40, 0);
-    lv_obj_set_style_bg_color(f0_card, lv_color_hex(0x0D0D0F), 0);
-    lv_obj_set_style_bg_opa(f0_card, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(f0_card, 2, 0);
-    lv_obj_set_style_border_color(f0_card, lv_color_hex(0x3D2605), 0);
-    lv_obj_set_style_pad_all(f0_card, 0, 0);
-    lv_obj_clear_flag(f0_card, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(f0_card, LV_OBJ_FLAG_EVENT_BUBBLE);
-
-    lbl_f0_h = lv_label_create(f0_card);
-    lv_label_set_text(lbl_f0_h, "12");
-    lv_obj_set_style_text_font(lbl_f0_h, &sf_compact_116, 0);
-    lv_obj_align(lbl_f0_h, LV_ALIGN_CENTER, 0, -68);
-
-    lbl_f0_m = lv_label_create(f0_card);
-    lv_label_set_text(lbl_f0_m, "55");
-    lv_obj_set_style_text_font(lbl_f0_m, &sf_compact_116, 0);
-    lv_obj_align(lbl_f0_m, LV_ALIGN_CENTER, 0, 48);
-
-    // Smooth seconds hairline integrated into the bottom of the time card
-    bar_f0_sec = lv_bar_create(f0_card);
-    lv_obj_set_size(bar_f0_sec, 300, 5);
-    lv_obj_align(bar_f0_sec, LV_ALIGN_BOTTOM_MID, 0, -16);
+    // ── FACE 0: Pure Black AMOLED — Seconds Bar on Top, Clean Big Time, 3 Complications Below ──
+    bar_f0_sec = lv_bar_create(t_f0);
+    lv_obj_set_size(bar_f0_sec, 340, 6);
+    lv_obj_align(bar_f0_sec, LV_ALIGN_TOP_MID, 0, 26);
     lv_bar_set_range(bar_f0_sec, 0, 59);
     lv_bar_set_value(bar_f0_sec, 0, LV_ANIM_OFF);
     lv_obj_set_style_radius(bar_f0_sec, 3, LV_PART_MAIN);
     lv_obj_set_style_radius(bar_f0_sec, 3, LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(bar_f0_sec, lv_color_hex(0x242426), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(bar_f0_sec, lv_color_hex(0x1C1C1E), LV_PART_MAIN);
 
-    // 3 Authentic Circular Apple Watch Complications with subtle tinted rings
-    auto make_circle_comp = [&](lv_align_t al, int dx, const lv_img_dsc_t *ico, uint32_t tint, uint32_t ring, lv_event_cb_t cb) {
+    lbl_f0_h = lv_label_create(t_f0);
+    lv_label_set_text(lbl_f0_h, "13");
+    lv_obj_set_style_text_font(lbl_f0_h, &sf_compact_116, 0);
+    lv_obj_align(lbl_f0_h, LV_ALIGN_CENTER, 0, -102);
+
+    lbl_f0_m = lv_label_create(t_f0);
+    lv_label_set_text(lbl_f0_m, "15");
+    lv_obj_set_style_text_font(lbl_f0_m, &sf_compact_116, 0);
+    lv_obj_align(lbl_f0_m, LV_ALIGN_CENTER, 0, 22);
+
+    // 3 Clean Circular Apple Watch Complications (Messenger | Music | Calendar "СР / 2")
+    auto make_circle_comp = [&](lv_align_t al, int dx, const lv_img_dsc_t *ico, uint32_t tint, lv_event_cb_t cb) {
         lv_obj_t *c = lv_btn_create(t_f0);
-        lv_obj_set_size(c, 88, 88);
-        lv_obj_align(c, al, dx, -18);
-        lv_obj_set_style_radius(c, 44, 0);
-        lv_obj_set_style_bg_color(c, lv_color_hex(0x161618), 0);
-        lv_obj_set_style_bg_color(c, lv_color_hex(0x2C2C2E), LV_STATE_PRESSED);
+        lv_obj_set_size(c, 92, 92);
+        lv_obj_align(c, al, dx, -24);
+        lv_obj_set_style_radius(c, 46, 0);
+        lv_obj_set_style_bg_color(c, lv_color_hex(0x1C1C1E), 0);
+        lv_obj_set_style_bg_color(c, lv_color_hex(0x3A3A3C), LV_STATE_PRESSED);
         lv_obj_set_style_shadow_width(c, 0, 0);
-        lv_obj_set_style_border_width(c, 2, 0);
-        lv_obj_set_style_border_color(c, lv_color_hex(ring), 0);
+        lv_obj_set_style_border_width(c, 0, 0);
         if (cb) lv_obj_add_event_cb(c, cb, LV_EVENT_CLICKED, nullptr);
-        lv_obj_t *im = make_sf_icon(c, ico, tint);
-        lv_obj_center(im);
+        if (ico) {
+            lv_obj_t *im = make_sf_icon(c, ico, tint);
+            lv_obj_center(im);
+        }
         return c;
     };
 
-    make_circle_comp(LV_ALIGN_BOTTOM_LEFT,  32, &sf_ico_msg,   0x0A84FF, 0x163459, [](lv_event_t*){ go_messenger_list(); });
-    make_circle_comp(LV_ALIGN_BOTTOM_MID,    0, &sf_ico_music, 0xFF9F0A, 0x3D2605, [](lv_event_t*){ show_screen(scr_music); });
-    make_circle_comp(LV_ALIGN_BOTTOM_RIGHT,-32, &sf_ico_wifi,  0x64D2FF, 0x163459, [](lv_event_t*){ toggle_control_center(); });
+    make_circle_comp(LV_ALIGN_BOTTOM_LEFT,  28, &sf_ico_msg,   0x0A84FF, [](lv_event_t*){ go_messenger_list(); });
+    make_circle_comp(LV_ALIGN_BOTTOM_MID,    0, &sf_ico_music, 0xFF9F0A, [](lv_event_t*){ show_screen(scr_music); });
+
+    // Right Complication: Apple Watch Calendar Circle ("СР" / "2")
+    lv_obj_t *c_cal = make_circle_comp(LV_ALIGN_BOTTOM_RIGHT, -28, nullptr, 0, [](lv_event_t*){ toggle_control_center(); });
+    lbl_f0_wday = lv_label_create(c_cal);
+    lv_label_set_text(lbl_f0_wday, "СР");
+    lv_obj_set_style_text_font(lbl_f0_wday, &sf_compact_16, 0);
+    lv_obj_align(lbl_f0_wday, LV_ALIGN_TOP_MID, 0, 12);
+
+    lbl_f0_day = lv_label_create(c_cal);
+    lv_label_set_text(lbl_f0_day, "2");
+    lv_obj_set_style_text_color(lbl_f0_day, lv_color_white(), 0);
+    lv_obj_set_style_text_font(lbl_f0_day, &sf_compact_30, 0);
+    lv_obj_align(lbl_f0_day, LV_ALIGN_BOTTOM_MID, 0, -10);
 
     lv_obj_add_event_cb(t_f0, [](lv_event_t*){ apply_ultra_theme(g_theme_idx + 1); }, LV_EVENT_SHORT_CLICKED, nullptr);
     apply_ultra_theme(0);
@@ -894,10 +849,7 @@ static void build_control_center_screen() {
         }
     }
 
-    if (dot_f0_wifi) {
-        lv_obj_set_style_bg_color(dot_f0_wifi,
-            lv_color_hex(WiFi.status() == WL_CONNECTED ? 0x0A84FF : 0x3A3A3C), 0);
-    }
+
 
     refresh_cc_tiles();
     }, LV_EVENT_CLICKED, nullptr);
@@ -942,10 +894,7 @@ static void build_control_center_screen() {
         }
     }
 
-    if (dot_f0_wifi) {
-        lv_obj_set_style_bg_color(dot_f0_wifi,
-            lv_color_hex(WiFi.status() == WL_CONNECTED ? 0x0A84FF : 0x3A3A3C), 0);
-    }
+
 
     refresh_cc_tiles();
     }, LV_EVENT_CLICKED, nullptr);
@@ -979,10 +928,7 @@ static void build_control_center_screen() {
         }
     }
 
-    if (dot_f0_wifi) {
-        lv_obj_set_style_bg_color(dot_f0_wifi,
-            lv_color_hex(WiFi.status() == WL_CONNECTED ? 0x0A84FF : 0x3A3A3C), 0);
-    }
+
 
     refresh_cc_tiles();
     }, LV_EVENT_CLICKED, nullptr);
@@ -1057,10 +1003,7 @@ static void build_control_center_screen() {
         }
     }
 
-    if (dot_f0_wifi) {
-        lv_obj_set_style_bg_color(dot_f0_wifi,
-            lv_color_hex(WiFi.status() == WL_CONNECTED ? 0x0A84FF : 0x3A3A3C), 0);
-    }
+
 
     refresh_cc_tiles();
 }
@@ -1511,11 +1454,11 @@ static void update_ui_1hz() {
     lv_label_set_text(lbl_f0_m, buf);
     lv_bar_set_value(bar_f0_sec, g_time.second, LV_ANIM_OFF);
 
-    snprintf(buf, sizeof(buf), "%s %u %s", wdays[wd], g_time.day, months[mo]);
-    lv_label_set_text(lbl_f0_date, buf);
+    if (lbl_f0_wday) lv_label_set_text(lbl_f0_wday, wdays[wd]);
+    snprintf(buf, sizeof(buf), "%u", g_time.day);
+    if (lbl_f0_day) lv_label_set_text(lbl_f0_day, buf);
 
     snprintf(buf, sizeof(buf), "%d%%%s", g_bat_pct, g_bat_chg ? "+" : "");
-    lv_label_set_text(lbl_f0_bat, buf);
     lv_bar_set_value(bar_f1_bat, g_bat_pct, LV_ANIM_OFF);
     if (btn_cc_bat) lv_label_set_text(lv_obj_get_child(btn_cc_bat, 0), buf);
 
@@ -1563,10 +1506,7 @@ static void update_ui_1hz() {
         }
     }
 
-    if (dot_f0_wifi) {
-        lv_obj_set_style_bg_color(dot_f0_wifi,
-            lv_color_hex(WiFi.status() == WL_CONNECTED ? 0x0A84FF : 0x3A3A3C), 0);
-    }
+
 
     refresh_cc_tiles();
 }
@@ -1636,10 +1576,7 @@ void setup() {
         }
     }
 
-    if (dot_f0_wifi) {
-        lv_obj_set_style_bg_color(dot_f0_wifi,
-            lv_color_hex(WiFi.status() == WL_CONNECTED ? 0x0A84FF : 0x3A3A3C), 0);
-    }
+
 
     refresh_cc_tiles();
         show_screen(scr_cc);

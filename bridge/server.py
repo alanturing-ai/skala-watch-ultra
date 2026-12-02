@@ -6,11 +6,12 @@ Run on claude-code-server (127.0.0.1:8780 behind https://ai.skala.chat/watch/):
 import os
 import tempfile
 import time
-from typing import Dict, List
+from typing import Any, Dict, List
 from fastapi import FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel
 
 TOKEN = os.environ.get("SKALA_WATCH_TOKEN", "")
+SYNC_TOKEN = os.environ.get("SKALA_WATCH_SYNC_TOKEN", "skala-watch-sync-20261202")
 app = FastAPI(title="SKALA Watch Bridge")
 
 _whisper_model = None
@@ -27,16 +28,11 @@ def get_whisper():
     return _whisper_model
 
 
-CHATS: List[Dict] = [
-    {"id": "office", "name": "Офис SKALA",     "preview": "Часы SKALA Ultra v1.0 на связи!"},
-    {"id": "dev",    "name": "Команда Dev",    "preview": "Голосовой ответ SKALA подключён"},
-    {"id": "fleet",  "name": "Серверная 23/23","preview": "23/23 станций SKALA OS онлайн"},
+CHATS: List[Dict[str, Any]] = [
+    {"id": "office", "name": "Офис SKALA",     "preview": "Ожидание синхронизации с Mac..."},
 ]
-MESSAGES: Dict[str, List[Dict]] = {
-    "office": [{"text": "Часы SKALA Ultra v1.0 на связи!", "out": False, "ts": int(time.time())}],
-    "dev":    [{"text": "Голосовой ответ SKALA подключён", "out": False, "ts": int(time.time())}],
-    "fleet":  [{"text": "23/23 станций SKALA OS онлайн", "out": False, "ts": int(time.time())}],
-}
+MESSAGES: Dict[str, List[Dict[str, Any]]] = {}
+OUTBOX: List[Dict[str, Any]] = []
 
 
 class SendReq(BaseModel):
@@ -44,14 +40,46 @@ class SendReq(BaseModel):
     text: str
 
 
+class SyncReq(BaseModel):
+    chats: List[Dict[str, Any]]
+    messages: Dict[str, List[Dict[str, Any]]]
+
+
 def check_auth(authorization: str | None):
     if TOKEN and authorization != f"Bearer {TOKEN}":
         raise HTTPException(status_code=401, detail="Unauthorized")
 
 
+def check_sync_auth(authorization: str | None):
+    if authorization != f"Bearer {SYNC_TOKEN}":
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+
 @app.get("/health")
 def health():
-    return {"ok": True, "service": "skala-watch-bridge"}
+    return {"ok": True, "service": "skala-watch-bridge", "chats": len(CHATS), "outbox": len(OUTBOX)}
+
+
+@app.post("/watch/sync")
+def sync_from_mac(req: SyncReq, authorization: str | None = Header(default=None)):
+    check_sync_auth(authorization)
+    global CHATS, MESSAGES
+    if req.chats:
+        CHATS = req.chats[:8]
+    if req.messages:
+        for cid, msgs in req.messages.items():
+            # Preserve any unsent local outbox items appended at the tail
+            pending = [m for m in MESSAGES.get(cid, []) if m.get("pending")]
+            MESSAGES[cid] = msgs[-10:] + pending
+    return {"ok": True, "chats": len(CHATS)}
+
+
+@app.get("/watch/outbox")
+def pop_outbox(authorization: str | None = Header(default=None)):
+    check_sync_auth(authorization)
+    items = list(OUTBOX)
+    OUTBOX.clear()
+    return {"items": items}
 
 
 @app.get("/watch/chats")
@@ -69,9 +97,11 @@ def get_chat(chat_id: str, limit: int = 10, authorization: str | None = Header(d
 @app.post("/watch/send")
 def send_msg(req: SendReq, authorization: str | None = Header(default=None)):
     check_auth(authorization)
+    ts = int(time.time())
     MESSAGES.setdefault(req.chat_id, []).append(
-        {"text": req.text, "out": True, "ts": int(time.time())}
+        {"text": req.text, "out": True, "ts": ts, "pending": True}
     )
+    OUTBOX.append({"chat_id": req.chat_id, "text": req.text, "ts": ts})
     for c in CHATS:
         if c["id"] == req.chat_id:
             c["preview"] = f"Вы: {req.text}"
@@ -107,9 +137,11 @@ async def send_voice(
         if tmp_path and os.path.exists(tmp_path):
             os.unlink(tmp_path)
 
+    ts = int(time.time())
     MESSAGES.setdefault(chat_id, []).append(
-        {"text": text, "out": True, "ts": int(time.time())}
+        {"text": text, "out": True, "ts": ts, "pending": True}
     )
+    OUTBOX.append({"chat_id": chat_id, "text": text, "ts": ts, "voice": True})
     for c in CHATS:
         if c["id"] == chat_id:
             c["preview"] = f"Вы: {text}"
